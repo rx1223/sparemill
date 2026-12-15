@@ -1,0 +1,58 @@
+name: Publish signed Mac updates
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+# Always deploy the latest stable release, even on a delayed run or re-run.
+concurrency:
+  group: mac-update-pages
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  build:
+    if: github.repository_id == '1497099499' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Download only the published Mac updates
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag=$(gh release view --json tagName --jq .tagName)
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release download "$tag" --dir release \
+            --pattern 'appcast-runner.xml' --pattern 'appcast-coordinator.xml' \
+            --pattern 'sparemill-runner-macos-universal.zip' --pattern 'sparemill-coordinator-macos-universal.zip'
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
+      - name: Verify both feeds and archives with the public Ed25519 key
+        run: go run ./scripts/update-pages "$RELEASE_TAG" release site
+      - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: site
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
