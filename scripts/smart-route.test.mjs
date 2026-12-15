@@ -1,0 +1,72 @@
+import { readFileSync } from 'node:fs'
+import test from 'node:test'
+import assert from 'node:assert/strict'
+
+// Exercise the exact JavaScript shipped by the reusable workflow.
+const workflow = readFileSync(new URL('../.github/workflows/route.yml', import.meta.url), 'utf8')
+const source = workflow.match(/          async function decide\([\s\S]*?\n          }\n/)[0]
+const { decide } = await import('data:text/javascript,' + encodeURIComponent('export ' + source))
+const base = {
+  COUNT:'8', WINDOW:'15', ROUTE_KEY:'main', GITHUB_REPOSITORY:'org/project',
+  GITHUB_RUN_ID:'123', GITHUB_RUN_ATTEMPT:'2', ALLOW_PR:'true', GITHUB_EVENT_NAME:'pull_request'
+}
+const event = {
+  repository:{id:9, private:true, full_name:'org/project',default_branch:'main'},sender:{type:'User'},
+  pull_request:{base:{repo:{id:9},ref:'main'},head:{repo:{id:9},sha:'a'.repeat(40),ref:'test'},user:{type:'User'}}
+}
+const job = {id:42,status:'in_progress',run_id:123,run_attempt:2,started_at:new Date(0).toISOString(),name:'placement / sparemill-route-v1-main-8-15'}
+const ready = i=>({state:'success',creator:{type:'Bot',login:'sparemill[bot]'},context:'sparemill/route/123/2/42',
+  description:'sparemill-jit-123-2-42-' + i.toString(16).padStart(16,'0')})
+const preparing = {...ready(1), description:'preparing'}
+async function simulate(messages, options={}) {
+  let time=0, reads=0
+  const route=await decide({...base,...options.env},options.event||event,async (path,timeout)=>{
+    reads++
+    assert.ok(timeout>0 && timeout<=8000)
+    if (path.includes('/actions/runs/123/jobs?')) return {jobs: options.jobs || [job]}
+    assert.ok(path.startsWith('/repos/org/project/commits/'+'a'.repeat(40)+'/statuses?'))
+    return messages(time, ms=>{time+=ms})
+  },()=>time,ms=>{ time+=ms })
+  assert.equal(new Set(route.runners.filter(label=>label!=='ubuntu-latest')).size,route.runners.filter(label=>label!=='ubuntu-latest').length)
+  return {...route,reads,time}
+}
+const hosted = Array(8).fill('ubuntu-latest')
+test('offline, rejected PR, and queue timeout each choose a single hosted target per shard', async ()=>{
+  const offline=await simulate(()=>[])
+  assert.deepEqual(offline.runners,hosted)
+  assert.equal(offline.reason,'no-coordinator-response')
+  assert.equal(offline.time,15000)
+  for (const options of [
+    {env:{ALLOW_PR:'false'}},
+    {event:{...event,pull_request:{...event.pull_request,head:{repo:{id:5}}}}},
+    {event:{...event,pull_request:{...event.pull_request,base:{ref:'release',repo:{id:9}}}}}
+  ]) {
+    const denied=await simulate(()=>[ready(1)],options)
+    assert.deepEqual(denied.runners,hosted)
+    assert.equal(denied.reason,'pr-ineligible')
+    assert.equal(denied.reads,0)
+  }
+  const slow=await simulate(()=>[preparing])
+  assert.deepEqual(slow.runners,hosted)
+  assert.equal(slow.reason,'queue-timeout')
+})
+test('late readiness cannot create a second execution or redirect a committed plan',async()=>{
+  const late=await simulate((t,advance)=>{if(t===10000){advance(5000);return [ready(1)]} return [preparing]})
+  assert.equal(late.reason,'queue-timeout')
+  assert.deepEqual(late.runners,hosted)
+  const early=await simulate((t,advance)=>{if(t===10000){advance(4999);return [ready(1)]} return [preparing]})
+  assert.equal(early.reason,'mixed')
+  assert.deepEqual(early.runners,[ready(1).description,...hosted.slice(1)])
+})
+test('only valid, ready, distinct slots for this job and attempt can enter the matrix',async()=>{
+  const mixed=await simulate(()=>[ready(2),ready(2),ready(3),preparing,
+    {...ready(4),state:'error'}, {...ready(5),context:'sparemill/route/123/1/42'},
+    {...ready(6),description:'self-hosted'}, {...ready(7),description:ready(7).description+'\n'},
+    {...ready(8),creator:{login:'github-actions[bot]',type:'Bot'}}])
+  assert.equal(mixed.reason,'mixed')
+  assert.deepEqual(mixed.runners,[ready(2).description,ready(3).description,...hosted.slice(2)])
+  const all=await simulate(()=>hosted.map((_,i)=>ready(i)))
+  assert.equal(all.reason,'local')
+  assert.equal((await simulate(()=>[],{jobs:[job,job]})).reason,'ambiguous-route')
+  assert.equal((await simulate(()=>[ready(1)],{jobs:[{...job,run_attempt:1}]})).reason,'no-coordinator-response')
+})
