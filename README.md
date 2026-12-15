@@ -31,7 +31,7 @@ jobs:
 </details>
 
 > [!NOTE]
-> **[SpareMill v0.16.2](https://github.com/rx1223/sparemill/releases/tag/v0.16.2)** checks the Coordinator address before creating an invitation, explains connection failures and lets both Mac apps [check GitHub for signed updates](#mac-app-updates).
+> **[SpareMill v0.16.3](https://github.com/rx1223/sparemill/releases/tag/v0.16.3)** adds new Mac app and menu bar icons. Look for the rounded windmill for Runner and three connected nodes for Coordinator. [Update from the app](#mac-app-updates).
 >
 > [Manage repositories](#manage-multiple-repositories) · [Assign Runner Pools](#assign-runner-pools) · [Join multiple teams](#pause-change-teams-or-disconnect) · [GitHub-hosted fallback](#optional-github-hosted-fallback) · [Caches and job insights](#caches-and-job-insights)
 
@@ -39,11 +39,11 @@ jobs:
 
 | I want to… | macOS | Linux |
 | --- | --- | --- |
-| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-runner-linux-x64.tar.gz) |
-| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-coordinator-linux-x64.tar.gz) |
+| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-runner-linux-x64.tar.gz) |
+| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.16.2/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
+> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.16.3/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
 
 On macOS 14 or later, run the Runner installer or unzip Coordinator and move the app to Applications. Open **SpareMill Runner** or **SpareMill Coordinator** from Applications. When macOS uses Simplified Chinese, Finder shows **余力共享端** and **余力管理端**, respectively. Reopen either app from the menu bar.
 
@@ -54,7 +54,7 @@ On Linux, the desktop launchers open the control panel in your browser. Use the 
 <details>
 <summary>Upgrading an existing installation</summary>
 
-Pause new jobs and wait for active jobs to finish. Quit the old apps from the menu bar. For a first upgrade to v0.16.2, install the downloads above under the same operating system account, keeping the existing data directory. Upgrade Runner first, then Coordinator. Your device pairings, repository settings and resource reservations carry over. Existing workflows can keep the labels `local-ci-arm64` and `local-ci-x64`.
+On a Mac running v0.16.2, use [Software Updates](#mac-app-updates). For earlier versions or a manual upgrade, download the packages above. Pause new jobs, wait for active jobs to finish and quit the old apps from the menu bar. Upgrade Runner first, then Coordinator. Keep the same operating system account and data directory to retain pairings, repository settings and resource reservations. Existing workflows can keep the labels `local-ci-arm64` and `local-ci-x64`.
 
 </details>
 
@@ -431,7 +431,7 @@ go build -o dist/sparemill-coordinator ./cmd/coordinator
 go build -o dist/sparemill-runner ./cmd/runner
 ```
 
-Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.16.2 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.16.2).
+Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.16.3 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.16.3).
 
 Both binaries support `--version`, `--no-browser` and `--data-dir`. Use `--no-browser` to start the service without opening a panel. For a headless Coordinator, forward its local management port 8786 over SSH and open the local session URL printed by the app in the administrator's browser. Keep that URL private. State is stored in `~/Library/Application Support/Local CI/` on macOS and `$XDG_CONFIG_HOME/Local CI/` on Linux (default `~/.config/Local CI/`). Only the current account can read and write configuration files. Each device stores its own credential and the administrator's GitHub token stays on Coordinator. Use company-managed accounts and encrypted disks for a production pilot.
 

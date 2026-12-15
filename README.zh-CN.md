@@ -31,7 +31,7 @@ jobs:
 </details>
 
 > [!NOTE]
-> **[余力 v0.16.2](https://github.com/rx1223/sparemill/releases/tag/v0.16.2)** 会在生成邀请前检查管理端地址，连接失败时提示原因。两个 Mac App 均可[直接从 GitHub 检查签名更新](#mac-软件自动更新)。
+> **[余力 v0.16.3](https://github.com/rx1223/sparemill/releases/tag/v0.16.3)** 更新了 Mac 应用和菜单栏图标。圆弧风车代表共享端，三个相连的节点代表管理端。[查看应用内更新步骤](#mac-软件自动更新)。
 >
 > [管理多个仓库](#管理多个仓库) · [分配 Runner 池](#分配-runner-池) · [加入多个团队](#暂停共享切换团队或断开连接) · [GitHub 托管兜底](#可选的-github-托管兜底) · [缓存与任务分析](#缓存与任务分析)
 
@@ -39,11 +39,11 @@ jobs:
 
 | 我想做什么 | macOS | Linux |
 | --- | --- | --- |
-| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-runner-linux-x64.tar.gz) |
-| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.16.2/sparemill-coordinator-linux-x64.tar.gz) |
+| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-runner-linux-x64.tar.gz) |
+| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.16.3/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.16.2/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
+> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.16.3/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
 
 在 macOS 14 或更高版本上，运行共享端安装包，或解压管理端并将应用拖到「应用程序」。从「应用程序」打开 **SpareMill Runner（余力共享端）** 或 **SpareMill Coordinator（余力管理端）**。访达中的名称跟随系统语言。关闭窗口后，可从菜单栏重新打开。
 
@@ -54,7 +54,7 @@ jobs:
 <details>
 <summary>升级已有安装</summary>
 
-先暂停接新任务，等当前任务完成后从菜单栏退出旧程序。首次升级到 v0.16.2 时，请使用上方下载包，先升级共享端，再升级管理端。沿用原系统账号和数据目录即可保留配对、仓库配置和资源预留。工作流可以继续使用 `local-ci-arm64` 和 `local-ci-x64` 标签。
+使用 v0.16.2 的 Mac 可从应用内的[软件更新](#mac-软件自动更新)升级。更早版本或需要手动升级时，请下载上方安装包。先暂停接单，等当前任务完成后从菜单栏退出旧程序。先升级共享端，再升级管理端。沿用原系统账号和数据目录即可保留配对、仓库配置和资源预留。工作流可以继续使用 `local-ci-arm64` 和 `local-ci-x64` 标签。
 
 </details>
 
@@ -410,7 +410,7 @@ go build -o dist/sparemill-coordinator ./cmd/coordinator
 go build -o dist/sparemill-runner ./cmd/runner
 ```
 
-运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.16.2 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.16.2)。
+运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.16.3 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.16.3)。
 
 两个程序都支持 `--version`、`--no-browser` 和 `--data-dir`。使用 `--no-browser` 可只启动服务，不打开面板。无桌面的 Coordinator 可以通过 SSH 转发本地管理端口 8786，再在管理员浏览器里打开程序输出的本机会话入口。请妥善保管该地址。用户状态默认位于 macOS 的 `~/Library/Application Support/Local CI/` 或 Linux 的 `$XDG_CONFIG_HOME/Local CI/`（默认 `~/.config/Local CI/`）。配置使用仅当前账户可读写的文件，设备端只保存自己的凭据。管理员的 GitHub token 保存在 Coordinator 端。生产试点应使用公司管理的账户和加密磁盘。
 
