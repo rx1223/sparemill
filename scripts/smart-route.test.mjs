@@ -14,7 +14,7 @@ const event = {
   repository:{id:9, private:true, full_name:'org/project',default_branch:'main'},sender:{type:'User'},
   pull_request:{base:{repo:{id:9},ref:'main'},head:{repo:{id:9},sha:'a'.repeat(40),ref:'test'},user:{type:'User'}}
 }
-const job = {id:42,status:'in_progress',run_id:123,run_attempt:2,started_at:new Date(0).toISOString(),name:'placement / sparemill-route-v1-main-8-15'}
+const job = {id:42,status:'in_progress',run_id:123,run_attempt:2,started_at:new Date(0).toISOString(),name:'placement / sparemill-route-v2-main-8-15'}
 const ready = i=>({state:'success',creator:{type:'Bot',login:'sparemill[bot]'},context:'sparemill/route/123/2/42',
   description:'sparemill-jit-123-2-42-' + i.toString(16).padStart(16,'0')})
 const preparing = {...ready(1), description:'preparing'}
@@ -73,6 +73,19 @@ test('only valid, ready, distinct slots for this job and attempt can enter the m
   assert.equal((await simulate(()=>[],{jobs:[job,job]})).reason,'ambiguous-route')
   assert.equal((await simulate(()=>[ready(1)],{jobs:[{...job,run_attempt:1}]})).reason,'no-coordinator-response')
 })
+test('first run stays compatible and a full rerun requires its own route, signal and unused labels', async () => {
+  const original = {...job, id:41, run_attempt:1, name:job.name.replace('v2-', 'v1-')}
+  const old = {...ready(1), context:'sparemill/route/123/1/41', description:'sparemill-jit-123-1-41-0000000000000001'}
+  const first = await simulate(() => [old,ready(1)], {env:{GITHUB_RUN_ATTEMPT:'1'},jobs:[original]})
+  assert.deepEqual(first.runners, [old.description, ...hosted.slice(1)])
+  const retry = await simulate(() => [old, {...old, context:ready(1).context}, ready(2)], {jobs:[original,job]})
+  assert.deepEqual(retry.runners, [ready(2).description, ...hosted.slice(1)])
+  const stale = await simulate(() => [ready(2)], {jobs:[{...job, name:original.name}]})
+  assert.deepEqual(stale.runners, hosted)
+  const forced = await simulate(() => [ready(2)], {env:{HOSTED_ONLY:'true'}})
+  assert.deepEqual(forced.runners, hosted)
+  assert.equal(forced.reads, 0)
+})
 test('collect staggered capacity once, without reordering labels or restarting the window', async () => {
   const plan = await simulate(t => {
     if (t >= 10000) return [ready(4)]
@@ -86,7 +99,7 @@ test('collect staggered capacity once, without reordering labels or restarting t
 })
 test('no delay for single jobs or a full matrix, stop polling when the last slot arrives', async () => {
   const single = await simulate(() => [ready(1)], {
-    env: {COUNT: '1'}, jobs: [{...job, name: 'sparemill-route-v1-main-1-15'}]
+    env: {COUNT: '1'}, jobs: [{...job, name: 'sparemill-route-v2-main-1-15'}]
   })
   assert.equal(single.reason, 'local')
   assert.equal(single.time, 0)

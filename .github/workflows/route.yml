@@ -30,6 +30,9 @@ on:
       runners:
         description: JSON array of labels indexed by strategy.job-index
         value: ${{ jobs.route.outputs.runners }}
+      attempt:
+        description: Run attempt that produced this placement
+        value: ${{ jobs.route.outputs.attempt }}
       reason:
         description: Reason for the placement decision
         value: ${{ jobs.route.outputs.reason }}
@@ -42,12 +45,15 @@ jobs:
   route:
     # Only this in-progress signal can cause Coordinator to prepare a local slot.
     # The gate never checks out, imports, or executes the caller's code.
-    name: ${{ (inputs.hosted-only || (github.event_name == 'pull_request' && !inputs.allow-pr)) && 'SpareMill hosted' || format('sparemill-route-v1-{0}-{1}-{2}', inputs.key, inputs.slots, inputs.wait-seconds) }}
+    # Keep v1 for first runs. Only rerun-aware Coordinators reserve v2 slots.
+    name: ${{ (inputs.hosted-only || (github.event_name == 'pull_request' && !inputs.allow-pr)) && 'SpareMill hosted' || format('sparemill-route-{0}-{1}-{2}-{3}', github.run_attempt == '1' && 'v1' || 'v2', inputs.key, inputs.slots, inputs.wait-seconds) }}
     runs-on: ubuntu-latest
     timeout-minutes: 7
     outputs:
       runner: ${{ steps.pick.outputs.runner || 'ubuntu-latest' }}
       runners: ${{ steps.pick.outputs.runners || '[]' }}
+      # Use the step's original value even when a shard reruns without route.
+      attempt: ${{ steps.pick.outputs.attempt }}
       reason: ${{ steps.pick.outputs.reason || 'check-failed' }}
     steps:
       - name: Choose ready local runners once
@@ -90,7 +96,7 @@ jobs:
                        !env.GITHUB_REF.startsWith('refs/heads/') || event.deleted) return result('ineligible')
             if (!/^[0-9a-f]{40}$/.test(sha)) return result('missing-sha')
 
-            const marker = 'sparemill-route-v1-' + key + '-' + count + '-' + window
+            const marker = (attempt === '1' ? 'sparemill-route-v1-' : 'sparemill-route-v2-') + key + '-' + count + '-' + window
             let deadline = now() + window * 1000
             const ready = new Set()
             let jobID, preparing = false
@@ -201,5 +207,5 @@ jobs:
           }
           const local = plan.runners.filter(x => x !== 'ubuntu-latest').length
           console.log('SpareMill placement', plan.reason, 'local', local, 'hosted', plan.runners.length - local)
-          fs.appendFileSync(env.GITHUB_OUTPUT, 'runner=' + plan.runners[0] + '\nrunners=' + JSON.stringify(plan.runners) + '\nreason=' + plan.reason + '\n')
+          fs.appendFileSync(env.GITHUB_OUTPUT, 'attempt=' + env.GITHUB_RUN_ATTEMPT + '\nrunner=' + plan.runners[0] + '\nrunners=' + JSON.stringify(plan.runners) + '\nreason=' + plan.reason + '\n')
           NODE
