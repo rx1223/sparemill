@@ -202,9 +202,11 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         action("quit", "退出" + name, "Quit " + name)
         let button = statusItem?.button
         button?.toolTip = name
-        if #available(macOS 11.0, *),
-           let image = NSImage(systemSymbolName: isRunner ? "bolt.fill" : "network", accessibilityDescription: name) {
+        if let url = Bundle.main.url(forResource: "MenuIcon", withExtension: "svg"),
+           let image = NSImage(contentsOf: url) {
+            image.size = NSSize(width: 19, height: 19)
             image.isTemplate = true
+            image.accessibilityDescription = name
             button?.image = image
             button?.title = ""
         } else {

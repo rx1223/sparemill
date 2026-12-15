@@ -30,6 +30,10 @@ if [[ ! $update_key =~ ^[A-Za-z0-9+/]{43}=$ ]]; then
   exit 1
 fi
 ./scripts/macos/prepare-updater.sh "$stage/updater"
+xcrun swift -module-cache-path "$stage/swift-cache" scripts/macos/build-icons.swift scripts/macos/icons "$stage"
+for role in runner coordinator; do
+  iconutil -c icns "$stage/$role.iconset" -o "$stage/$role.icns"
+done
 
 sign_app() {
   local bundle=$1 backend=$2 target
@@ -62,7 +66,8 @@ for arch in arm64 x64; do
     xcrun swiftc -O -swift-version 5 -parse-as-library -module-cache-path "$stage/swift-cache" \
       -D "$native_flag" -target "$macarch-apple-macos14.0" scripts/macos/RunnerMenu.swift scripts/macos/NativePanel.swift "$native_view" \
       -o "$bundle/Contents/MacOS/sparemill-desktop"
-    cp "scripts/macos/icons/$role.icns" "$bundle/Contents/Resources/AppIcon.icns"
+    cp "$stage/$role.icns" "$bundle/Contents/Resources/AppIcon.icns"
+    cp "scripts/macos/icons/$role-menu.svg" "$bundle/Contents/Resources/MenuIcon.svg"
     # Only Coordinator uses Security.framework to access GitHub App keys.
     cgo=0
     if [[ $role == coordinator ]]; then cgo=1; fi

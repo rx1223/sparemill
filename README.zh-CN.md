@@ -1,4 +1,4 @@
-# 余力（SpareMill）
+# <img src="docs/images/sparemill.svg" width="42" height="42" align="middle" alt=""> 余力（SpareMill）
 
 [English](README.md) · **简体中文**
 
@@ -8,7 +8,7 @@
 
 [下载应用](#下载) · 已经收到邀请？直接跳到 **0:28**，配对你的 Mac，设置为本机保留的 CPU 和内存。
 
-https://github.com/user-attachments/assets/f718e722-c3f0-4d06-9248-07769d612d79
+https://github.com/user-attachments/assets/e9f7c160-3502-44f6-8e79-ca4615745806
 
 **0:04** 连接 GitHub 并选择设备池 · **0:19** 邀请设备 · **0:44** 运行任务 · **0:52** 查看运行与回收过程
 

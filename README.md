@@ -1,4 +1,4 @@
-# SpareMill
+# <img src="docs/images/sparemill.svg" width="42" height="42" align="middle" alt=""> SpareMill
 
 **English** · [简体中文](README.zh-CN.md)
 
@@ -8,7 +8,7 @@
 
 [Download the apps](#downloads) · Already have an invitation? Skip to **0:28** to pair your Mac and set resource limits.
 
-https://github.com/user-attachments/assets/18a1c888-cc63-4db6-b53b-678cb2432e10
+https://github.com/user-attachments/assets/4dd38f8c-459d-40d6-ba81-1f62ed242afa
 
 **0:04** Connect GitHub and select a pool · **0:19** Invite a Mac · **0:44** Run a job · **0:52** Watch the job and cleanup
 
