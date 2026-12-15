@@ -31,7 +31,7 @@ jobs:
 </details>
 
 > [!NOTE]
-> **[余力 v0.18.0](https://github.com/rx1223/sparemill/releases/tag/v0.18.0)** 为 Mac 带来[智能更新](#mac-软件自动更新)。共享端和管理端会等任务完成、虚拟机清理完毕后自动重启。从 v0.17.0 或更早版本升级时，更新就绪后仍需手动退出并重新打开各个应用一次。
+> **[余力 v0.19.0](https://github.com/rx1223/sparemill/releases/tag/v0.19.0)** 新增[智能兜底](#智能兜底)。优先使用已就绪的本地设备，必要时在测试排队前改用 GitHub 托管 Linux。两款 Mac 应用改用 [GitHub Pages 检查更新](#mac-软件自动更新)。
 >
 > [管理多个仓库](#管理多个仓库) · [分配 Runner 池](#分配-runner-池) · [加入多个团队](#暂停共享切换团队或断开连接) · [GitHub 托管兜底](#可选的-github-托管兜底) · [缓存与任务分析](#缓存与任务分析)
 
@@ -39,11 +39,11 @@ jobs:
 
 | 我想做什么 | macOS | Linux |
 | --- | --- | --- |
-| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-runner-linux-x64.tar.gz) |
-| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-coordinator-linux-x64.tar.gz) |
+| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-linux-x64.tar.gz) |
+| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.18.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
+> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.19.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
 
 在 macOS 14 或更高版本上，运行共享端安装包，或解压管理端并将应用拖到「应用程序」。从「应用程序」打开 **SpareMill Runner（余力共享端）** 或 **SpareMill Coordinator（余力管理端）**。访达中的名称跟随系统语言。关闭窗口后，可从菜单栏重新打开。
 
@@ -60,10 +60,10 @@ jobs:
 
 ### Mac 软件自动更新
 
-在任一 App 中选择「软件更新 → 检查更新」。配对前就能检查，无需登录 GitHub 或提供令牌。v0.18.0 仍通过公开 API 查询 GitHub Releases。当前分支的构建版改为每次只请求一份 [GitHub Pages 静态清单](https://rx1223.github.io/sparemill/)，安装文件仍从 [GitHub Releases](https://github.com/rx1223/sparemill/releases) 下载。
+在任一 App 中选择「软件更新 → 检查更新」。配对前就能检查，无需登录 GitHub 或提供令牌。从 v0.19.0 开始，每次只请求一份 [GitHub Pages 静态清单](https://rx1223.github.io/sparemill/)，安装文件仍从 [GitHub Releases](https://github.com/rx1223/sparemill/releases) 下载。
 
 - **自动检查更新**默认关闭，每个 App 单独保留偏好。如 macOS 需要管理员授权，请点「检查更新」打开系统提示。
-- **使用 Pages 的版本**会在开启自动检查时立即检查一次。之后每次启动先随机等待 15–120 秒，后续间隔为 6 小时至 6 小时 30 分钟。「软件更新」显示本地时间。遇到限流时，应用会按服务器给出的时间再随机多等片刻，未给出时间则逐步延长间隔。重开应用仍会保留等待时间。关闭自动检查后，界面只提示何时可以再次手动检查。
+- **检查时间**。开启自动检查时立即检查一次。之后每次启动先随机等待 15–120 秒，后续间隔为 6 小时至 6 小时 30 分钟。「软件更新」显示本地时间。遇到限流时，应用会按服务器给出的时间再随机多等片刻，未给出时间则逐步延长间隔。重开应用仍会保留等待时间。关闭自动检查后，界面只提示何时可以再次手动检查。
 - **v0.17.0 及更早版本**仍需手动重启一次。看到新版已准备好的提示后，等任务完成，从菜单栏退出 App，再从「应用程序」重新打开。只关闭窗口会让 App 继续在后台运行。重新打开后，App 会等旧版后台服务空闲再切换版本。如果升级前正在共享，请在升级后重新开启共享。
 - **从 v0.18.0 开始支持智能更新**。手动或自动检查发现并验证新版后，空闲的 App 会自动重启。如有任务正在运行，共享端会暂停在本机接新任务，管理端会暂停分配所有仓库的新任务。两个 App 都会等各自的任务和虚拟机清理工作全部完成后再重启。
 - **需要继续接单时**，在「软件更新」中点「推迟重启」，方便时再点「空闲时重启」。这只影响本次更新。如果手动退出，已准备好的更新仍可在退出时安装，需要自行重新打开 App。
@@ -217,7 +217,7 @@ Mac 一体包内含 Multipass 1.17.2，组件可离线安装。检测到现有�
 
 只在团队设备上运行时，继续用 `runs-on: sparemill` 即可。原有架构、规格和 `local-ci-*` 标签都兼容。普通任务如需在本地没有可用设备时使用 GitHub 托管 Linux，可按仓库和任务分别开启。
 
-#### 智能兜底（源码版）
+#### 智能兜底
 
 适用于既能在仓库默认虚拟机上运行，也能在 `ubuntu-latest` 上运行的测试。GitHub 先运行一个很小的路由任务，默认最多等 120 秒。管理端离线、PR 不符合条件或本地 Runner 未能及时就绪时，测试就交给 `ubuntu-latest`。路由和托管测试都可能消耗付费分钟。无需设置 `SPAREMILL_HOSTED`。
 
@@ -463,7 +463,7 @@ go build -o dist/sparemill-coordinator ./cmd/coordinator
 go build -o dist/sparemill-runner ./cmd/runner
 ```
 
-运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.18.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.18.0)。
+运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.19.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.19.0)。
 
 两个程序都支持 `--version`、`--no-browser` 和 `--data-dir`。使用 `--no-browser` 可只启动服务，不打开面板。无桌面的 Coordinator 可以通过 SSH 转发本地管理端口 8786，再在管理员浏览器里打开程序输出的本机会话入口。请妥善保管该地址。用户状态默认位于 macOS 的 `~/Library/Application Support/Local CI/` 或 Linux 的 `$XDG_CONFIG_HOME/Local CI/`（默认 `~/.config/Local CI/`）。配置使用仅当前账户可读写的文件，设备端只保存自己的凭据。管理员的 GitHub token 保存在 Coordinator 端。生产试点应使用公司管理的账户和加密磁盘。
 

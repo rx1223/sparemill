@@ -31,7 +31,7 @@ jobs:
 </details>
 
 > [!NOTE]
-> **[SpareMill v0.18.0](https://github.com/rx1223/sparemill/releases/tag/v0.18.0)** adds [smart updates for Mac](#mac-app-updates). Runner and Coordinator restart automatically once jobs and VM cleanup finish. If you’re upgrading from v0.17.0 or earlier, quit and reopen each app once after the update is ready.
+> **[SpareMill v0.19.0](https://github.com/rx1223/sparemill/releases/tag/v0.19.0)** adds [Smart Fallback](#smart-fallback). Tests use a ready local runner when available and switch to GitHub-hosted Linux before dispatch if needed. Both Mac apps now [check for updates via GitHub Pages](#mac-app-updates).
 >
 > [Manage repositories](#manage-multiple-repositories) · [Assign Runner Pools](#assign-runner-pools) · [Join multiple teams](#pause-change-teams-or-disconnect) · [GitHub-hosted fallback](#optional-github-hosted-fallback) · [Caches and job insights](#caches-and-job-insights)
 
@@ -39,11 +39,11 @@ jobs:
 
 | I want to… | macOS | Linux |
 | --- | --- | --- |
-| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-runner-linux-x64.tar.gz) |
-| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.18.0/sparemill-coordinator-linux-x64.tar.gz) |
+| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-linux-x64.tar.gz) |
+| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.18.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
+> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.19.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
 
 On macOS 14 or later, run the Runner installer or unzip Coordinator and move the app to Applications. Open **SpareMill Runner** or **SpareMill Coordinator** from Applications. When macOS uses Simplified Chinese, Finder shows **余力共享端** and **余力管理端**, respectively. Reopen either app from the menu bar.
 
@@ -60,10 +60,10 @@ On a Mac running v0.16.2 or later, use [Software Updates](#mac-app-updates). For
 
 ### Mac app updates
 
-Open **Software Updates → Check for Updates** in either app. You can check before pairing, without signing in to GitHub or providing a token. Version 0.18.0 still checks GitHub Releases through the public API. Builds from this branch use a [GitHub Pages feed](https://rx1223.github.io/sparemill/) with one static request per check. Downloads stay on [GitHub Releases](https://github.com/rx1223/sparemill/releases).
+Open **Software Updates → Check for Updates** in either app. You can check before pairing, without signing in to GitHub or providing a token. Starting with v0.19.0, each app uses a [GitHub Pages feed](https://rx1223.github.io/sparemill/) with one static request per check. Downloads stay on [GitHub Releases](https://github.com/rx1223/sparemill/releases).
 
 - **Automatic checks** are optional and off by default. Each app stores its own preference. If macOS needs administrator approval, select **Check for Updates** to open the prompt.
-- **Scheduling in the Pages build.** Enabling checks runs one immediately. Later launches wait 15–120 seconds, then checks run about every 6–6½ hours. **Software Updates** shows the next check in local time. If the service limits requests, the app waits for the server’s deadline and adds a short random delay. Without a deadline it gradually increases the wait. Restarting preserves the wait. With automatic checks off, the app shows when you can check again and leaves the retry to you.
+- **Update schedule.** Enabling checks runs one immediately. Later launches wait 15–120 seconds, then checks run about every 6–6½ hours. **Software Updates** shows the next check in local time. If the service limits requests, the app waits for the server’s deadline and adds a short random delay. Without a deadline it gradually increases the wait. Restarting preserves the wait. With automatic checks off, the app shows when you can check again and leaves the retry to you.
 - **v0.17.0 and earlier.** Once an update is ready, let active jobs finish. Quit from the menu bar and reopen the app from Applications once to complete the upgrade. Closing the window leaves the app running. On reopening, the app waits for the old background service to become idle before switching versions. If you were sharing before the upgrade, choose **Start Sharing** to resume.
 - **Smart updates from v0.18.0 onward.** After a manual or automatic check verifies an update, an idle app restarts automatically. A busy Runner stops accepting new jobs on this computer. Coordinator stops assigning new jobs across all its repositories. Each app waits for its active jobs and VM cleanup to finish before restarting.
 - **Postpone a restart.** In **Software Updates**, choose **Postpone Restart** to allow new jobs again. When convenient, choose **Restart When Idle**. This affects only the current update. If you quit manually, the staged update can install on exit. Reopen the app yourself.
@@ -237,7 +237,7 @@ Each waiting job has an action next to its reason. Open the affected workflow, s
 
 Keep `runs-on: sparemill` to run only on team devices. Existing architecture, VM size and `local-ci-*` labels keep working. To let an ordinary job use GitHub-hosted Linux when the pool has no capacity, opt in once per repository and job.
 
-#### Smart Fallback (source builds)
+#### Smart Fallback
 
 Use this for tests that can run on both the repository’s default VM and `ubuntu-latest`. A small GitHub-hosted job waits up to 120 seconds for an online, idle local runner. If Coordinator is offline, the PR is ineligible or the wait expires, GitHub runs the tests on `ubuntu-latest`. Both the routing job and hosted tests can consume paid minutes. No `SPAREMILL_HOSTED` variable is needed.
 
@@ -484,7 +484,7 @@ go build -o dist/sparemill-coordinator ./cmd/coordinator
 go build -o dist/sparemill-runner ./cmd/runner
 ```
 
-Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.18.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.18.0).
+Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.19.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.19.0).
 
 Both binaries support `--version`, `--no-browser` and `--data-dir`. Use `--no-browser` to start the service without opening a panel. For a headless Coordinator, forward its local management port 8786 over SSH and open the local session URL printed by the app in the administrator's browser. Keep that URL private. State is stored in `~/Library/Application Support/Local CI/` on macOS and `$XDG_CONFIG_HOME/Local CI/` on Linux (default `~/.config/Local CI/`). Only the current account can read and write configuration files. Each device stores its own credential and the administrator's GitHub token stays on Coordinator. Use company-managed accounts and encrypted disks for a production pilot.
 
