@@ -1,0 +1,159 @@
+name: SpareMill smart fallback
+
+on:
+  workflow_call:
+    inputs:
+      slots:
+        description: Number of jobs or matrix shards (1 to 16)
+        type: number
+        default: 1
+      wait-seconds:
+        description: Maximum local preparation window (15 to 300 seconds)
+        type: number
+        default: 120
+      key:
+        description: Unique route in this run (1 to 16 lowercase letters or digits)
+        type: string
+        default: main
+      allow-pr:
+        description: Allow Coordinator to consider same-repository PRs to the default branch
+        type: boolean
+        default: true
+      hosted-only:
+        description: Skip local preparation and use GitHub-hosted Linux
+        type: boolean
+        default: false
+    outputs:
+      runner:
+        description: Runner label for a single job
+        value: ${{ jobs.route.outputs.runner }}
+      runners:
+        description: JSON array of labels indexed by strategy.job-index
+        value: ${{ jobs.route.outputs.runners }}
+      reason:
+        description: Reason for the placement decision
+        value: ${{ jobs.route.outputs.reason }}
+
+permissions:
+  actions: read
+  statuses: read
+
+jobs:
+  route:
+    # Only this in-progress signal can cause Coordinator to prepare a local slot.
+    # The gate never checks out, imports, or executes the caller's code.
+    name: ${{ (inputs.hosted-only || (github.event_name == 'pull_request' && !inputs.allow-pr)) && 'SpareMill hosted' || format('sparemill-route-v1-{0}-{1}-{2}', inputs.key, inputs.slots, inputs.wait-seconds) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 7
+    outputs:
+      runner: ${{ steps.pick.outputs.runner || 'ubuntu-latest' }}
+      runners: ${{ steps.pick.outputs.runners || '[]' }}
+      reason: ${{ steps.pick.outputs.reason || 'check-failed' }}
+    steps:
+      - name: Choose ready local runners once
+        id: pick
+        shell: bash
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COUNT: ${{ inputs.slots }}
+          WINDOW: ${{ inputs.wait-seconds }}
+          ROUTE_KEY: ${{ inputs.key }}
+          ALLOW_PR: ${{ inputs.allow-pr }}
+          HOSTED_ONLY: ${{ inputs.hosted-only }}
+        run: |
+          node --input-type=module <<'NODE'
+          import fs from 'node:fs'
+          import { setTimeout as sleep } from 'node:timers/promises'
+
+          // One decision per slot. No polling or cancellation after releasing the matrix.
+          async function decide(env, event, request, now, wait) {
+            const count = Number(env.COUNT), window = Number(env.WINDOW), key = env.ROUTE_KEY
+            const run = env.GITHUB_RUN_ID, attempt = env.GITHUB_RUN_ATTEMPT
+            const hosted = 'ubuntu-latest'
+            const runners = Array(Number.isInteger(count) && count >= 1 && count <= 16 ? count : 1).fill(hosted)
+            const result = reason => ({ runners, reason })
+            if (env.HOSTED_ONLY === 'true') return result('hosted-only')
+            if (count !== runners.length || !Number.isInteger(window) || window < 15 || window > 300 ||
+                !/^[a-z0-9]{1,16}$/.test(key) || !/^[1-9][0-9]*$/.test(run) || !/^[1-9][0-9]*$/.test(attempt)) return result('invalid-input')
+            const repo = env.GITHUB_REPOSITORY
+            if (event.repository?.private !== true || event.repository.full_name !== repo ||
+                event.sender?.type !== 'User') return result('ineligible')
+            let sha = env.GITHUB_SHA
+            if (env.GITHUB_EVENT_NAME === 'pull_request') {
+              const pr = event.pull_request
+              if (env.ALLOW_PR !== 'true' || !pr || pr.head?.repo?.id !== event.repository.id ||
+                  pr.base?.repo?.id !== event.repository.id || pr.base.ref !== event.repository.default_branch ||
+                  pr.user?.type !== 'User' || pr.head.ref === pr.base.ref) return result('pr-ineligible')
+              sha = pr.head.sha
+            } else if (!['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) ||
+                       !env.GITHUB_REF.startsWith('refs/heads/') || event.deleted) return result('ineligible')
+            if (!/^[0-9a-f]{40}$/.test(sha)) return result('missing-sha')
+
+            const marker = 'sparemill-route-v1-' + key + '-' + count + '-' + window
+            let deadline = now() + window * 1000
+            let jobID, preparing = false
+            const read = path => request('/repos/' + repo + path, Math.min(8000, Math.max(1, deadline - now())))
+            while (now() < deadline) {
+              if (!jobID) {
+                const page = await read('/actions/runs/' + run + '/jobs?filter=latest&per_page=100')
+                const jobs = page.jobs.filter(j => j.status === 'in_progress' && String(j.run_id) === run &&
+                  String(j.run_attempt) === attempt && (j.name === marker || j.name.endsWith(' / ' + marker)))
+                if (jobs.length > 1) return result('ambiguous-route')
+                if (jobs.length === 1) {
+                  const job = jobs[0], start = Date.parse(job.started_at)
+                  if (!Number.isSafeInteger(job.id) || job.id <= 0 || !Number.isFinite(start)) return result('invalid-job')
+                  deadline = Math.min(deadline, start + window * 1000)
+                  jobID = job.id
+                }
+              }
+              if (jobID && now() < deadline) {
+                const ctx = 'sparemill/route/' + run + '/' + attempt + '/' + jobID
+                const prefix = 'sparemill-jit-' + run + '-' + attempt + '-' + jobID + '-'
+                const messages = await read('/commits/' + sha + '/statuses?per_page=100')
+                if (now() >= deadline) break
+                const ready = new Set()
+                for (const msg of messages) {
+                  if (msg.context !== ctx || msg.state !== 'success') continue
+                  const label = msg.description
+                  if (label === 'preparing') preparing = true
+                  if (typeof label !== 'string' || !label.startsWith(prefix) ||
+                      !/^[0-9a-f]{16}$/.test(label.slice(prefix.length))) continue
+                  if (!['User', 'Bot'].includes(msg.creator?.type) || msg.creator.login === 'github-actions[bot]') continue
+                  ready.add(label)
+                }
+                if (ready.size) {
+                  // Release all shards together. Slow or absent slots go straight to hosted.
+                  const labels = [...ready].slice(0, count)
+                  labels.forEach((value, index) => { runners[index] = value })
+                  return result(labels.length === count ? 'local' : 'mixed')
+                }
+              }
+              const remaining = deadline - now()
+              if (remaining > 0) await wait(Math.min(5000, remaining))
+            }
+            return result(preparing ? 'queue-timeout' : 'no-coordinator-response')
+          }
+
+          const env = process.env
+          async function request(path, timeout) {
+            const r = await fetch('https://api.github.com' + path, {
+              headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json' },
+              redirect: 'error', signal: AbortSignal.timeout(timeout)
+            })
+            if (!r.ok) throw new Error('GitHub HTTP ' + r.status)
+            return r.json()
+          }
+          const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'))
+          let plan
+          try {
+            plan = await decide(env, event, request, Date.now, sleep)
+          } catch {
+            console.log('::notice::Could not verify local capacity. Using GitHub-hosted Linux.')
+            plan = await decide({ ...env, HOSTED_ONLY: 'true' }, event)
+            plan.reason = 'check-failed'
+          }
+          const local = plan.runners.filter(x => x !== 'ubuntu-latest').length
+          console.log('SpareMill placement', plan.reason, 'local', local, 'hosted', plan.runners.length - local)
+          fs.appendFileSync(env.GITHUB_OUTPUT, 'runner=' + plan.runners[0] + '\nrunners=' + JSON.stringify(plan.runners) + '\nreason=' + plan.reason + '\n')
+          NODE
