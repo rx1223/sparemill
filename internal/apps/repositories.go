@@ -46,10 +46,11 @@ type repositoryHub struct {
 	edit     sync.Mutex // serialize membership changes, never held by device requests
 	// Lock order: a single control.mu, then hub.mu. Never call into a control
 	// or GitHub holding hub.mu. Persist the entire roster in one atomic rename.
-	mu       sync.Mutex
-	state    repositorySet
-	cursor   map[string]int
-	claiming map[string]bool
+	mu          sync.Mutex
+	state       repositorySet
+	cursor      map[string]int
+	claiming    map[string]bool
+	updateDrain bool // process-local; never change saved repository or connection policies
 }
 
 var slotPattern = regexp.MustCompile("^[a-zA-Z0-9_-]{24}$")
@@ -294,6 +295,73 @@ func (h *repositoryHub) DeviceReported() error {
 	return first
 }
 
+var errUpdatePending = errors.New("正在准备软件更新，请在重启后重试。")
+
+func (h *repositoryHub) updatePending() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.updateDrain
+}
+
+// UpdateDrain shuts the admission gate under the same lock used to register
+// claims. A request admitted just before this point can still receive a JIT.
+// Leave renewals, finishes and registration cleanup running across all repos.
+func (h *repositoryHub) UpdateDrain(enable bool) (active int, ready bool) {
+	h.mu.Lock()
+	h.updateDrain = enable
+	ready = enable && len(h.claiming) == 0
+	h.mu.Unlock()
+	if !enable {
+		return 0, false
+	}
+	// A settings save can be waiting for GitHub. Do not stall the updater
+	// or hold hub.mu while inspecting a repository.
+	if h.edit.TryLock() {
+		defer h.edit.Unlock()
+	} else {
+		ready = false
+	}
+	state := h.snapshot()
+	for _, account := range state.Accounts {
+		if account.Draining {
+			ready = false
+		}
+	}
+	for _, row := range state.Repositories {
+		if e := row.panel.routing.Load(); e != nil {
+			active += e.Active()
+			// Active excludes finished and expired leases. Their registrations
+			// must also have been retired by the cleanup loop.
+			if e.HasReservation("", "", nil) {
+				ready = false
+			}
+		}
+		if row.Draining || !row.panel.readyForUpdate() {
+			ready = false
+		}
+	}
+	return active, ready && active == 0 && h.onboard.readyForUpdate()
+}
+
+func (c *control) readyForUpdate() bool {
+	if c == nil {
+		return true
+	}
+	if !c.smokeAction.TryLock() {
+		return false
+	}
+	defer c.smokeAction.Unlock()
+	if !c.mu.TryRLock() {
+		return false
+	}
+	defer c.mu.RUnlock()
+	switch c.setupStatusLocked().Stage {
+	case "", "connected", "paused":
+		return true
+	}
+	return false
+}
+
 // Only one in-flight claim per device, including while the GitHub API is
 // slow. Different devices can make progress independently. Rotate the
 // starting repository so a busy queue cannot starve its neighbours.
@@ -302,7 +370,7 @@ func (h *repositoryHub) Claim(ctx context.Context, device string, cpus, mem int,
 }
 func (h *repositoryHub) ClaimOffer(ctx context.Context, device string, offer protocol.Offer) (*protocol.Lease, error) {
 	h.mu.Lock()
-	if h.claiming[device] {
+	if h.updateDrain || h.claiming[device] {
 		h.mu.Unlock()
 		return nil, nil
 	}

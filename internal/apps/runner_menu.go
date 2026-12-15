@@ -55,9 +55,9 @@ func (p *runnerPanel) MenuState() localui.MenuState {
 	}
 	return localui.MenuState{
 		Role: "runner", LocalActivity: &activity, Detail: fmt.Sprintf("本机预留 %d 个 CPU 和 %d MiB 内存", a.prefs.ReserveCPUs, a.prefs.ReserveMemoryMiB),
-		Label: label, CanPause: (a.phase == "share" || a.prefs.ResumeAt != nil) && !a.closed,
-		CanSetTimer: a.phase == "share" && !a.closed,
-		CanStart:    canStartWith(a.connectionViews()) && a.phase == "" && !a.recoveryFailed && !a.closed,
+		Label: label, CanPause: (a.phase == "share" || a.prefs.ResumeAt != nil || a.resumeOnUpdate) && !a.closed && !a.updateReady,
+		CanSetTimer: a.phase == "share" && !a.closed && !a.updateReady,
+		CanStart:    canStartWith(a.connectionViews()) && a.phase == "" && !a.recoveryFailed && !a.closed && !a.updating,
 	}
 }
 

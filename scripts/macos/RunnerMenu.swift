@@ -69,6 +69,11 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             arguments += ["--data-dir", CommandLine.arguments[i + 1]]
         }
         child.arguments = arguments
+        if let i = CommandLine.arguments.firstIndex(of: "--resume-update"), i + 1 < CommandLine.arguments.count {
+            var environment = ProcessInfo.processInfo.environment
+            environment["SPAREMILL_UPDATE_HANDOFF"] = CommandLine.arguments[i + 1]
+            child.environment = environment
+        }
         let input = Pipe()
         let output = Pipe()
         child.standardInput = input

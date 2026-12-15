@@ -358,6 +358,8 @@ private struct NativeUpdates: View {
         let state = model.datasets["updates"] ?? [:]
         let checking = state["busy"] as? Bool == true
         let available = state["available"] as? Bool == true
+        let staged = state["staged"] as? Bool == true
+        let postponed = state["postponed"] as? Bool == true
         Form {
             Section(model.t("Software Updates", "软件更新")) {
                 LabeledContent(model.t("Installed version", "已安装版本"), value: model.version)
@@ -365,21 +367,32 @@ private struct NativeUpdates: View {
                      destination: URL(string: "https://github.com/rx1223/sparemill/releases")!)
                 Toggle(model.t("Automatically check for updates", "自动检查更新"), isOn: Binding(get: { state["automatic"] as? Bool ?? false }, set: { model.perform("update-auto", ["enabled": String($0)]) }))
                     .disabled(!available || model.busy)
+                if staged, let target = state["target"] as? String, !target.isEmpty {
+                    LabeledContent(model.t("Ready to install", "待安装版本"), value: target)
+                }
                 HStack {
                     if checking { ProgressView().controlSize(.small) }
                     Text(state["message"] as? String ?? "")
                         .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     Spacer()
-                    Button(model.t("Check for Updates", "检查更新")) { model.perform("update-check") }
+                    if staged {
+                        Button(postponed ? model.t("Restart When Idle", "空闲时重启") : model.t("Postpone Restart", "推迟重启")) {
+                            model.perform(postponed ? "update-resume" : "update-later")
+                        }
                         .fixedSize()
-                        .disabled(!available || checking || state["staged"] as? Bool == true || model.busy)
+                        .disabled(!available || checking || model.busy)
+                    } else {
+                        Button(model.t("Check for Updates", "检查更新")) { model.perform("update-check") }
+                            .fixedSize()
+                            .disabled(!available || checking || model.busy)
+                    }
                 }
                 if let checked = state["last_check"] as? String, !checked.isEmpty {
                     LabeledContent(model.t("Last checked", "上次检查"), value: checked)
                 }
                 if available {
-                    Text(model.t("With automatic updates on, SpareMill checks GitHub at launch and every six hours. Verified updates install when you quit the app.",
-                                 "开启自动更新后，余力会在启动时及每 6 小时检查 GitHub 上的新版。通过签名验证后，更新会在退出应用时安装。"))
+                    Text(model.t("When enabled, automatic checks run at launch and every six hours. For both manual and automatic checks, once an update is verified, SpareMill stops taking new jobs. The app restarts when all jobs and cleanup finish, then restores your sharing or pause state.",
+                                 "开启自动检查后，余力会在启动时及每 6 小时检查一次。无论手动还是自动检查，新版验证通过后，余力会在空闲时自动重启。如果还有任务，会先停止接新任务，等所有任务和清理工作完成。自动重启成功后，会恢复原来的共享或暂停状态。"))
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text(model.t("Automatic updates are unavailable in this build. Download the latest Mac app from GitHub.",

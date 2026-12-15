@@ -117,6 +117,9 @@ func (c *control) startSmokeRun(ctx context.Context, choice string) (coordinator
 	if c.suspended() {
 		return coordinator.SmokeRun{}, errPaused
 	}
+	if c.hub != nil && c.hub.updatePending() {
+		return coordinator.SmokeRun{}, errUpdatePending
+	}
 	if c.engine == nil {
 		return coordinator.SmokeRun{}, errors.New("请先配置 GitHub 仓库")
 	}

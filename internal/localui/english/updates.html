@@ -2,14 +2,26 @@
 <p><a href="/">Back to home</a></p><h1>Software updates</h1>
 <p>Current version <strong>{{.Version}}</strong> · <a href="https://github.com/rx1223/sparemill/releases" target="_blank" rel="noreferrer">SpareMill releases on GitHub</a></p>
 {{if .Available}}
-<p>With automatic updates on, SpareMill checks GitHub at launch and every six hours. Verified updates install when you quit the app.</p>
+<p>When enabled, automatic checks run at launch and every six hours. For both manual and automatic checks, once an update is verified, SpareMill stops taking new jobs. The app restarts when all jobs and cleanup finish, then restores your sharing or pause state.</p>
 {{template "update-status" .}}
 <form method="post" action="/updates">
-{{if .Automatic}}<p>Automatic updates are on.</p><button class="secondary" name="action" value="disable">Turn off automatic updates</button>{{else}}<p>Automatic updates are off.</p><button name="action" value="enable">Turn on automatic updates</button>{{end}}
+{{if .Automatic}}<p>Automatic checks are on.</p><button class="secondary" name="action" value="disable">Turn off automatic checks</button>{{else}}<p>Automatic checks are off.</p><button name="action" value="enable">Turn on automatic checks</button>{{end}}
 </form>
 <p class="muted">If macOS asks for administrator approval, select Check for updates and follow the prompts.</p>
 <script defer src="/updates.js"></script>
 {{else}}<p>Automatic updates are available in the packaged Mac apps. For Linux and standalone executables, download the latest release from GitHub.</p>{{end}}
 {{end}}
-{{define "update-status"}}<section class="card" id="update-status" data-busy="{{.Busy}}"><h2>Update status</h2>{{if .Message}}<p role="status">{{tr .Message}}</p>{{end}}{{if .LastCheck}}<p class="muted">Last checked {{.LastCheck}}</p>{{end}}
-<form method="post" action="/updates"><button class="secondary" name="action" value="check" {{if or .Busy .Staged}}disabled{{end}}>Check for updates</button></form></section>{{end}}
+{{define "update-status"}}
+<section class="card" id="update-status" data-busy="{{.Busy}}" data-staged="{{.Staged}}">
+<h2>Update status</h2>
+{{if .Staged}}{{if .Target}}<p>Ready to install <strong>{{.Target}}</strong></p>{{end}}{{end}}
+{{if .Message}}<p role="status">{{tr .Message}}</p>{{end}}
+{{if .LastCheck}}<p class="muted">Last checked {{.LastCheck}}</p>{{end}}
+<form method="post" action="/updates">
+{{if .Staged}}
+  {{if .Postponed}}<button name="action" value="resume">Restart when idle</button>
+  {{else}}<button class="secondary" name="action" value="later">Postpone restart</button>{{end}}
+{{else}}<button class="secondary" name="action" value="check" {{if .Busy}}disabled{{end}}>Check for updates</button>{{end}}
+</form>
+</section>
+{{end}}

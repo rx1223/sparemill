@@ -165,7 +165,7 @@ func canStartWith(teams []runnerConnectionView) bool {
 func (a *runnerApp) connectionAction(id, action string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.ctx.Err() != nil {
+	if a.closed || a.updateReady || a.ctx.Err() != nil {
 		return errors.New("程序正在退出")
 	}
 	if a.phase == "recover" || a.recoveryFailed {
@@ -224,6 +224,9 @@ func (a *runnerApp) saveTeamsLocked(teams []runnerTeam) error {
 	}
 	if err := a.saveLocked(p); err != nil {
 		return err
+	}
+	if !p.enabled() {
+		a.resumeOnUpdate = false
 	}
 	if len(teams) == 0 && a.phase == "share" {
 		close(a.drain)

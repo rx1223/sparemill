@@ -18,11 +18,15 @@ import (
 // first offer after acceptance, irrespective of the currently displayed team.
 type runnerRouter struct{ app *runnerApp }
 
+func (a *runnerApp) acceptsClaimsLocked() bool {
+	return a.phase == "share" && !a.closed && !a.updating
+}
+
 func (r *runnerRouter) Claim(ctx context.Context, cpu, memory int, arch string) (*protocol.Lease, error) {
 	a := r.app
 	a.mu.Lock()
 	limit := a.prefs.Resources.Limit()
-	if a.claiming || len(a.activeLeases) >= limit || a.phase != "share" || a.closed {
+	if a.claiming || len(a.activeLeases) >= limit || !a.acceptsClaimsLocked() {
 		a.mu.Unlock()
 		return nil, nil
 	}
@@ -46,7 +50,7 @@ func (r *runnerRouter) Claim(ctx context.Context, cpu, memory int, arch string) 
 	for i, t := range teams {
 		a.mu.Lock()
 		current, ok := a.prefs.team(t.ID)
-		ready := ok && !current.Paused && !current.Draining && a.phase == "share" && !a.closed
+		ready := ok && !current.Paused && !current.Draining && a.acceptsClaimsLocked()
 		offline := a.presence[t.ID].result == "unreachable"
 		a.mu.Unlock()
 		if !ready || ctx.Err() != nil || worker.HasPendingReceipt(r.receiptDir(t.ID)) {
@@ -92,7 +96,7 @@ func (r *runnerRouter) Claim(ctx context.Context, cpu, memory int, arch string) 
 			return nil, errors.New("协调端提供的临时 Runner 配置无效")
 		}
 		current, ok = a.prefs.team(t.ID)
-		accept := ok && !current.Paused && !current.Draining && a.phase == "share" && !a.closed && ctx.Err() == nil && len(a.activeLeases) < a.prefs.Resources.Limit()
+		accept := ok && !current.Paused && !current.Draining && a.acceptsClaimsLocked() && ctx.Err() == nil && len(a.activeLeases) < a.prefs.Resources.Limit()
 		if accept {
 			if a.activeLeases == nil {
 				a.activeLeases = make(map[string]string)

@@ -63,9 +63,12 @@ On a Mac running v0.16.2 or v0.16.3, use [Software Updates](#mac-app-updates). F
 Open **Software Updates → Check for Updates** in either app. Runner and Coordinator each read [SpareMill Releases](https://github.com/rx1223/sparemill/releases) directly. Both can check for signed updates before pairing, without a GitHub login, token or connection to a Coordinator.
 
 - **Automatic checks** are optional and off by default. Each app keeps its own preference. Turn on **Automatically check for updates** to check at launch and every six hours. If macOS needs administrator approval, select **Check for Updates** to open the prompt.
-- **Install safely.** When the update is ready, let jobs finish, quit the app from the menu bar, then reopen it from Applications. Closing the window leaves the app running. Confirm **Installed version** in **Software Updates**. Update Multipass separately. Linux hosts use the archives above.
+- **v0.17.0 and earlier.** Once an update is ready, let active jobs finish. Quit from the menu bar and reopen the app from Applications once to complete the upgrade. Closing the window leaves the app running. On reopening, the app waits for the old background service to become idle before switching versions.
+- **Smart updates in source builds after v0.17.0.** After a manual or automatic check verifies an update, an idle app restarts automatically. A busy Runner stops accepting new jobs on this computer. Coordinator stops assigning new jobs across all its repositories. Each app waits for its active jobs and VM cleanup to finish before restarting.
+- **Postpone a restart.** In **Software Updates**, choose **Postpone Restart** to allow new jobs again. When convenient, choose **Restart When Idle**. This affects only the current update. If you quit manually, the staged update can install on exit. Reopen the app yourself.
+- **After a successful automatic restart**, sharing resumes if it was on. Paused devices stay paused, and timers keep their original deadlines. Pairings, resource limits and repository settings are preserved.
 
-When you reopen an updated Mac app, it waits for the old background service to become idle before switching versions. An active Runner may pause briefly to stop new jobs. A paused Runner stays paused.
+Confirm **Installed version** in **Software Updates**. Update Multipass separately. Linux hosts use the archives above.
 
 ## Share a computer
 

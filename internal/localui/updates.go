@@ -37,8 +37,9 @@ type updatePreferences struct {
 }
 
 type updateView struct {
-	Role, Version, Message, LastCheck  string
-	Available, Automatic, Busy, Staged bool
+	Role, Version, Message, LastCheck, Target string
+	Postponed                                 bool
+	Available, Automatic, Busy, Staged        bool
 }
 
 type updateAction int
@@ -51,19 +52,23 @@ const (
 
 type runSparkle func(context.Context, string, updateAction) int
 
-// The helper never requests termination. Even manual checks only stage
-// an update for the normal exit of this Finder-launched app.
+// Sparkle stages the update. The native bridge owns the idle restart.
 type desktopUpdates struct {
 	ctx       context.Context
 	stop      context.CancelFunc
 	wg        sync.WaitGroup
 	openFeed  openUpdateFeed
 	prefsPath string
+	bundle    string
 	execute   runSparkle
 
 	mu          sync.Mutex
 	view        updateView
 	cancelCheck context.CancelFunc
+	gate        updateGate
+	lastPoll    time.Time
+	expire      *time.Timer
+	committed   bool
 }
 
 func bundledSparkle(role string, peer *atomic.Pointer[net.UnixConn]) runSparkle {
@@ -94,6 +99,14 @@ func bundledSparkle(role string, peer *atomic.Pointer[net.UnixConn]) runSparkle 
 			args = append(args, "--probe")
 		} else {
 			args = append(args, "--check-immediately", "--defer-install")
+			// An automatic startup check can finish before the first menu poll.
+			for deadline := time.Now().Add(10 * time.Second); peer.Load() == nil && time.Now().Before(deadline); {
+				select {
+				case <-ctx.Done():
+					return -1
+				case <-time.After(100 * time.Millisecond):
+				}
+			}
 			if pid := cli.DesktopPeerPID(peer.Load()); pid > 1 {
 				args = append(args, "--desktop-peer", strconv.Itoa(pid))
 			}
@@ -116,7 +129,7 @@ func bundledSparkle(role string, peer *atomic.Pointer[net.UnixConn]) runSparkle 
 
 func newDesktopUpdates(ctx context.Context, role, dir string, openFeed openUpdateFeed, run runSparkle) *desktopUpdates {
 	ctx, cancel := context.WithCancel(ctx)
-	u := &desktopUpdates{ctx: ctx, stop: cancel, openFeed: openFeed, execute: run, prefsPath: filepath.Join(dir, "updates.json"),
+	u := &desktopUpdates{ctx: ctx, stop: cancel, openFeed: openFeed, execute: run, prefsPath: filepath.Join(dir, "updates.json"), bundle: bundledDesktop(role),
 		view: updateView{Role: role, Version: Version, Available: run != nil && openFeed != nil}}
 	var prefs updatePreferences
 	if err := store.Load(u.prefsPath, &prefs); err != nil {
@@ -147,6 +160,10 @@ func newDesktopUpdates(ctx context.Context, role, dir string, openFeed openUpdat
 func (u *desktopUpdates) close() {
 	u.mu.Lock()
 	u.stop()
+	if u.expire != nil {
+		u.expire.Stop()
+		u.expire = nil
+	}
 	u.mu.Unlock()
 	u.wg.Wait()
 }
@@ -177,6 +194,15 @@ func (u *desktopUpdates) start(manual bool) {
 		u.view.Busy, u.view.Staged, u.view.Message = false, staged, message
 		u.view.LastCheck = time.Now().Format("2006-01-02 15:04")
 		u.cancelCheck = nil
+		if staged {
+			// Stop accepting jobs at the staging acknowledgement, rather
+			// than waiting for the next six-second menu poll.
+			if ctx.Err() != nil {
+				u.postponeLocked(true)
+			} else if u.gate != nil {
+				u.advanceLocked(false)
+			}
+		}
 	}()
 }
 
@@ -194,7 +220,10 @@ func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool) 
 		}
 		code = u.execute(ctx, feed.URL, action)
 		if code == 0 {
-			return "新版已准备好。请在任务结束后正常退出余力，下次打开即使用新版。", true
+			u.mu.Lock()
+			u.view.Target = feed.Version
+			u.mu.Unlock()
+			return "新版已准备好，正在检查设备状态。", true
 		}
 	}
 	switch code {
@@ -207,7 +236,7 @@ func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool) 
 	case 8:
 		return "当前账号无法替换这个 App。请让管理员授权，或通过公司软件渠道升级。", false
 	case 9:
-		return "请在任务结束后退出余力，再从 Finder 的「应用程序」打开，然后检查更新。", false
+		return "无法确认正在运行的应用。请从访达的「应用程序」打开余力，再检查更新。", false
 	case 2:
 		return "发现需要手动升级的主版本，请查看发布页。", false
 	default:
@@ -222,6 +251,9 @@ func (u *desktopUpdates) setAutomatic(enabled bool) error {
 		return err
 	}
 	u.view.Automatic = enabled
+	if !enabled && u.view.Staged && !u.committed {
+		u.postponeLocked(true)
+	}
 	if !enabled && u.cancelCheck != nil {
 		u.cancelCheck()
 	}
@@ -239,7 +271,7 @@ func (u *desktopUpdates) nativeView(lang string) map[string]any {
 	if lang == "en" {
 		v.Message = EnglishMessage(v.Message)
 	}
-	return map[string]any{"available": v.Available, "automatic": v.Automatic, "busy": v.Busy, "staged": v.Staged, "message": v.Message, "last_check": v.LastCheck, "version": v.Version, "role": v.Role}
+	return map[string]any{"available": v.Available, "automatic": v.Automatic, "busy": v.Busy, "staged": v.Staged, "postponed": v.Postponed, "target": v.Target, "message": v.Message, "last_check": v.LastCheck, "version": v.Version, "role": v.Role}
 }
 
 func (u *desktopUpdates) serve(w http.ResponseWriter, r *http.Request) {
@@ -251,6 +283,11 @@ func (u *desktopUpdates) serve(w http.ResponseWriter, r *http.Request) {
 		switch r.PostForm.Get("action") {
 		case "check":
 			u.start(true)
+		case "later", "resume":
+			if err := u.postpone(r.PostForm.Get("action") == "later"); err != nil {
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 		case "enable", "disable":
 			if err := u.setAutomatic(r.PostForm.Get("action") == "enable"); err != nil {
 				http.Error(w, "未能保存更新偏好，请检查数据目录权限。", 500)

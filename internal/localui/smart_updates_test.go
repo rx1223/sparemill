@@ -1,0 +1,208 @@
+package localui
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/rx1223/sparemill/internal/store"
+	"github.com/rx1223/sparemill/internal/updatefeed"
+)
+
+type upgradeFixture struct {
+	menuFixture
+	jobs                 int
+	busy, sharing, drain bool
+	resumed              int
+}
+
+func (f *upgradeFixture) UpdateDrain(enable bool) (int, bool) {
+	f.drain = enable
+	return f.jobs, enable && f.jobs == 0 && !f.busy
+}
+func (f *upgradeFixture) UpdateWasSharing() bool   { return f.sharing }
+func (f *upgradeFixture) ResumeAfterUpdate() error { f.resumed++; return nil }
+
+func TestSmartRestart(t *testing.T) {
+	for _, role := range []string{"runner", "coordinator"} {
+		for _, start := range []string{"idle", "busy"} {
+			t.Run(role+"/"+start, func(t *testing.T) {
+				dir := t.TempDir()
+				language, err := newLanguagePreference(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				f := &upgradeFixture{menuFixture: menuFixture{MenuState{Role: role}}, sharing: true}
+				if start == "busy" {
+					f.jobs = 2
+				}
+				u := newDesktopUpdates(context.Background(), role, dir, func(_ context.Context, r string) (*updatefeed.Feed, error) {
+					return &updatefeed.Feed{Version: "99.1.1", URL: "http://127.0.0.1/" + r}, nil
+				}, func(context.Context, string, updateAction) int { return 0 })
+				defer u.close()
+				u.bundle = "/Applications/Test.app"
+				h := desktopCommands(f, language, u, nil)
+				send := func(cmd string) string {
+					t.Helper()
+					w := httptest.NewRecorder()
+					h.ServeHTTP(w, httptest.NewRequest("POST", "/cli/desktop", strings.NewReader(`{"command":"`+cmd+`"}`)))
+					if w.Code != 200 {
+						t.Fatal(w.Code)
+					}
+					return strings.TrimSpace(w.Body.String())
+				}
+				page := func(action string) {
+					t.Helper()
+					w := httptest.NewRecorder()
+					u.serve(w, httptest.NewRequest("GET", "/updates/status", nil))
+					if s := w.Body.String(); !strings.Contains(s, `data-staged="true"`) || !strings.Contains(s, `value="`+action+`"`) {
+						t.Fatal(s)
+					}
+				}
+				if start == "busy" {
+					updateForm(t, u, "enable")
+				} else {
+					send("update-check")
+				}
+				if v := completedCheck(t, u); !v.Staged || v.Target != "99.1.1" {
+					t.Fatal(v)
+				}
+				if !f.drain {
+					t.Fatal("accepted work between staging and the next poll")
+				}
+				if start == "busy" {
+					for _, want := range []string{"2", "1"} {
+						msg := send("refresh")
+						if !f.drain || strings.Contains(msg, "update_ready") || !strings.Contains(msg, "remaining: "+want) {
+							t.Fatal(msg)
+						}
+						f.jobs--
+					}
+					f.busy = true
+					if send("update-restart") != "null" || strings.Contains(send("status"), "update_ready") {
+						t.Fatal("exited during cleanup")
+					}
+					page("later")
+					send("update-later")
+					if f.drain || send("update-restart") != "null" {
+						t.Fatal("postponed update blocked new work or exited")
+					}
+					page("resume")
+					updateForm(t, u, "resume")
+					f.busy = false
+				}
+				if !strings.Contains(send("status"), `"update_ready":true`) || !f.drain {
+					t.Fatal("background menu did not request restart")
+				}
+				f.busy = true
+				if send("update-restart") != "null" {
+					t.Fatal("skipped final recheck")
+				}
+				f.busy = false
+				var plan updatePlan
+				if err := json.Unmarshal([]byte(send("update-restart")), &plan); err != nil || plan.Target != "99.1.1" || (plan.Token != "") != (role == "runner") {
+					t.Fatal(plan, err)
+				}
+				if send("update-restart") != "null" {
+					t.Fatal("duplicate restart")
+				}
+				if err := resumeUpdatedRunner(f, dir, role, u.bundle, plan.Token, plan.Target, time.Now()); err != nil || (f.resumed == 1) != (role == "runner") {
+					t.Fatal("handoff failed", err, f.resumed)
+				}
+			})
+		}
+	}
+}
+
+func TestSmartUpdateLostMenuReleasesDrain(t *testing.T) {
+	f := &upgradeFixture{jobs: 1}
+	u := newDesktopUpdates(context.Background(), "runner", t.TempDir(), nil, nil)
+	defer u.close()
+	u.gate = f
+	u.view.Staged, u.view.Target = true, "99.0.0"
+	u.advance(false)
+	if !f.drain {
+		t.Fatal("not draining")
+	}
+	u.mu.Lock()
+	u.lastPoll = time.Now().Add(-drainTimeout)
+	u.mu.Unlock()
+	u.expireDrain()
+	if f.drain || !u.view.Postponed {
+		t.Fatal("abandoned updater still holding claims")
+	}
+}
+
+func TestSmartUpdateResumeIsBoundToOneLaunch(t *testing.T) {
+	now := time.Now()
+	app := "/Applications/SpareMill Runner.app"
+	for _, tc := range []struct {
+		name, token, version, app string
+		delay                     time.Duration
+		want                      int
+	}{
+		{"sharing", "ticket", "1.1.0", app, 0, 1},
+		{"ordinary-launch", "", "1.1.0", app, 0, 0},
+		{"other-launch", "other", "1.1.0", app, 0, 0},
+		{"old-version", "ticket", "1.0.0", app, 0, 0},
+		{"different-copy", "ticket", "1.1.0", "/other.app", 0, 0},
+		{"stale", "ticket", "1.1.0", app, 3 * time.Minute, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := &upgradeFixture{}
+			dir := t.TempDir()
+			err := store.Save(filepath.Join(dir, resumeFile), resumeTicket{"ticket", "1.1.0", app, now.Add(time.Minute)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := resumeUpdatedRunner(f, dir, "runner", tc.app, tc.token, tc.version, now.Add(tc.delay)); err != nil {
+				t.Fatal(err)
+			}
+			if err := resumeUpdatedRunner(f, dir, "runner", app, "ticket", "1.1.0", now); err != nil {
+				t.Fatal(err)
+			}
+			if f.resumed != tc.want {
+				t.Fatalf("restored %d times, want %d", f.resumed, tc.want)
+			}
+		})
+	}
+}
+
+func TestSmartUpdateNeverOpensOldBundle(t *testing.T) {
+	for _, target := range []string{"", Version, "0.0.1", "invalid"} {
+		if newerRelease(target, Version) {
+			t.Fatal(target)
+		}
+	}
+	attempts, opens := 0, 0
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	err := waitAndReopen(ctx, time.Millisecond, updatePlan{Target: "99.1.1"}, func() bool { attempts++; return attempts >= 3 }, func() error { opens++; return nil })
+	if err != nil || attempts != 3 || opens != 1 {
+		t.Fatal(err, attempts, opens)
+	}
+	cancel()
+	err = waitAndReopen(ctx, time.Millisecond, updatePlan{Target: "99.1.1"}, func() bool { return false }, func() error { opens++; return nil })
+	if !errors.Is(err, context.Canceled) || opens != 1 {
+		t.Fatal(err, opens)
+	}
+}
+
+func TestSmartUpdateSaveFailureRestoresAdmission(t *testing.T) {
+	f := &upgradeFixture{sharing: true}
+	u := newDesktopUpdates(context.Background(), "runner", t.TempDir(), nil, nil)
+	defer u.close()
+	u.gate = f
+	u.bundle = "/Applications/Test.app"
+	u.prefsPath = filepath.Join(t.TempDir(), "missing-dir", "updates.json")
+	u.view.Staged, u.view.Target = true, "99.1.1"
+	_, ready, plan := u.advance(true)
+	if ready || plan != nil || f.drain || !u.view.Postponed || !strings.Contains(u.view.Message, "磁盘") {
+		t.Fatal("did not keep the running session on storage failure", u.view)
+	}
+}

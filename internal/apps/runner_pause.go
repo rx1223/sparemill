@@ -58,7 +58,7 @@ func (a *runnerApp) pauseSharing(duration, until string) error {
 		return err
 	}
 	a.mu.Lock()
-	p, phase, closed := a.prefs, a.phase, a.closed
+	p, phase, closed := a.prefs, a.phase, a.closed || a.updateReady
 	a.mu.Unlock()
 	if closed {
 		return errors.New("程序正在退出")
@@ -81,6 +81,7 @@ func (a *runnerApp) pauseSharing(duration, until string) error {
 	if a.phase == "" && !a.recoveryFailed {
 		a.status = worker.Status{}
 	}
+	a.resumeOnUpdate = false
 	a.resumeRetryAt = time.Time{}
 	a.changed()
 	return nil
@@ -107,24 +108,40 @@ func (a *runnerApp) delayResume(err error) {
 	a.resumeRetryAt = time.Now().Add(30 * time.Second)
 }
 
+// Caller holds mu. A pending update resume has no on-disk deadline and never
+// supersedes a real timer. Both paths wait for recovery and any host retry.
+func (a *runnerApp) nextResumeLocked() (time.Time, bool) {
+	if a.closed || a.updating || a.recoveryFailed || a.phase != "" || a.prefs.Token == "" {
+		return time.Time{}, false
+	}
+	at := a.resumeRetryAt
+	if a.prefs.ResumeAt != nil {
+		if at.Before(*a.prefs.ResumeAt) {
+			at = *a.prefs.ResumeAt
+		}
+	} else if !a.resumeOnUpdate {
+		return time.Time{}, false
+	}
+	return at, true
+}
+
 func (a *runnerApp) resumeWhenDue() {
 	defer a.wg.Done()
 	for {
 		a.mu.Lock()
-		at, retry := a.prefs.ResumeAt, a.resumeRetryAt
-		ready := at != nil && a.prefs.Token != "" && a.phase == "" && !a.recoveryFailed && !a.closed
+		at, ready := a.nextResumeLocked()
 		a.mu.Unlock()
 		var wake <-chan time.Time
 		if ready {
-			delay := max(time.Until(*at), time.Until(retry))
+			delay := time.Until(at)
 			if delay <= 0 {
 				// Recheck after a competing menu/CLI action and after VM
 				// recovery. Never start on a timer that has been cancelled.
 				a.actions.Lock()
 				a.mu.Lock()
-				due := a.prefs.ResumeAt != nil && !a.prefs.ResumeAt.After(time.Now()) && !a.resumeRetryAt.After(time.Now()) && a.phase == "" && !a.recoveryFailed && !a.closed
+				next, pending := a.nextResumeLocked()
 				a.mu.Unlock()
-				if due {
+				if pending && !next.After(time.Now()) {
 					if err := a.startSharing(a.ctx); err != nil && a.ctx.Err() == nil {
 						a.mu.Lock()
 						a.delayResume(err)

@@ -25,6 +25,7 @@ import (
 // that produced it; periodic snapshots contain no codes or stored credentials.
 type MenuState struct {
 	ServiceVersion string          `json:"service_version,omitempty"`
+	UpdateReady    bool            `json:"update_ready,omitempty"`
 	LocalActivity  *RunnerActivity `json:"local_activity,omitempty"`
 	Role           string          `json:"role"`
 	Label          string          `json:"label"`
@@ -90,6 +91,11 @@ func desktopCommands(handler http.Handler, language *languagePreference, updates
 	if !ok {
 		return handler
 	}
+	if updates != nil {
+		updates.mu.Lock()
+		updates.gate, _ = handler.(updateGate)
+		updates.mu.Unlock()
+	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/cli/desktop" {
 			handler.ServeHTTP(w, r)
@@ -114,6 +120,21 @@ func desktopCommands(handler http.Handler, language *languagePreference, updates
 			case "refresh", "status", "open", "resources", "settings", "activity", "updates":
 			case "language":
 				err = language.set(input.Fields["language"])
+			case "update-restart":
+				// Use a small, private response, even for a large repository list.
+				var p *updatePlan
+				if updates != nil {
+					_, _, p = updates.advance(true)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(p)
+				return
+			case "update-later", "update-resume":
+				if updates == nil {
+					err = errors.New("Software updates are unavailable")
+				} else {
+					err = updates.postpone(input.Command == "update-later")
+				}
 			case "update-auto", "update-check":
 				if updates == nil || updates.execute == nil || updates.openFeed == nil {
 					err = errors.New("Software updates are unavailable")
@@ -139,6 +160,12 @@ func desktopCommands(handler http.Handler, language *languagePreference, updates
 		state.ServiceVersion = Version
 		state.Language = language.current()
 		state.Command = input.Command
+		if updates != nil && err == nil && (input.Command == "status" || input.Command == "refresh" || input.Command == "update-resume") {
+			if notice, ready, _ := updates.advance(false); notice != "" {
+				state.Detail = notice
+				state.UpdateReady = ready
+			}
+		}
 		// Menu-bar polling needs no workflow history or fresh GitHub reads.
 		if input.Command != "status" {
 			state.Status, state.Datasets = controller.DesktopSnapshot(state.Language)
@@ -267,6 +294,13 @@ func runDesktopBridge(ctx context.Context, role, dir string, in io.Reader, out i
 		if _, err = out.Write(append(data, '\n')); err != nil {
 			return err
 		}
+		if check.UpdateReady && check.Version == Version && (input.Command == "status" || input.Command == "refresh") && out == os.Stdout {
+			if app := bundledDesktop(role); app != "" {
+				if done, err := restartForUpdate(ctx, client, role, dir, app, input.Command == "status"); done {
+					return err
+				}
+			}
+		}
 	}
 	return scanner.Err()
 }
@@ -274,6 +308,7 @@ func runDesktopBridge(ctx context.Context, role, dir string, in io.Reader, out i
 type desktopHeader struct {
 	Role, Language string
 	Version        string `json:"service_version"`
+	UpdateReady    bool   `json:"update_ready"`
 }
 
 func parseDesktopReply(data []byte, code int, role string) (desktopHeader, bool) {

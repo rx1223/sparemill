@@ -154,14 +154,22 @@ func Run(role, addr string, build Build) error {
 		}
 		return nil
 	}
+	resumeToken := os.Getenv(resumeEnvironment)
+	_ = os.Unsetenv(resumeEnvironment)
 	handler, cleanup, err := build(ctx, dir)
 	if err != nil {
 		return err
 	}
 	defer func() { cancel(); cleanup() }()
+	resumeErr := resumeUpdatedRunner(handler, dir, role, bundledDesktop(role), resumeToken, Version, time.Now())
 	var desktopPeer atomic.Pointer[net.UnixConn]
 	updates := newDesktopUpdates(ctx, role, dir, updatefeed.Open, bundledSparkle(role, &desktopPeer))
 	defer updates.close()
+	if resumeErr != nil {
+		updates.mu.Lock()
+		updates.view.Message = "更新已安装，但未能恢复共享。请检查共享状态。"
+		updates.mu.Unlock()
+	}
 	stopCLI, err := cli.Serve(role, dir, desktopCommands(handler, language, updates, &desktopPeer), cancel)
 	if err != nil {
 		return err

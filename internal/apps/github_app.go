@@ -188,6 +188,10 @@ func (c *control) startRegistration(ctx context.Context, target pendingRegistrat
 		c.mu.Unlock()
 		return "", errors.New("当前仓库已连接 GitHub App")
 	}
+	if c.hub != nil && c.hub.updatePending() {
+		c.mu.Unlock()
+		return "", errUpdatePending
+	}
 	s := &appSetup{pendingRegistration: target, stage: "creating", start: store.Secret(32), state: store.Secret(32), until: time.Now().Add(30 * time.Minute)}
 	c.setup, c.setupErr = s, ""
 	c.mu.Unlock()

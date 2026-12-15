@@ -65,6 +65,9 @@ type runnerApp struct {
 	connectionAt     time.Time
 	presence         map[string]runnerPresence
 	claiming         bool
+	updating         bool              // Temporary claim barrier, never saved in runner.json.
+	updateReady      bool              // No further settings changes until restart or cancellation.
+	resumeOnUpdate   bool              // One-shot consent from a verified update handoff.
 	activeLeases     map[string]string // Qualified lease ID -> team, through VM cleanup.
 	nextTeam         string
 	switchVersion    uint64 // A manual switch wins over an in-flight scheduling turn.
@@ -83,7 +86,7 @@ type runnerHost struct {
 	run     func(context.Context, worker.Config, worker.Client, func(worker.Status)) error
 }
 
-// Runner starts paused unless the employee's saved timed pause expires.
+// Ordinary launches start paused unless the employee's saved timed pause expires.
 func Runner(ctx context.Context, dir string) (http.Handler, func(), error) {
 	return newRunner(ctx, dir, runnerHost{recover: worker.Recover, run: worker.Run})
 }
@@ -179,7 +182,7 @@ func (a *runnerApp) action(f func(*http.Request) error) http.HandlerFunc {
 func (a *runnerApp) idlePrefs() (runnerPrefs, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.ctx.Err() != nil {
+	if a.closed || a.updateReady || a.ctx.Err() != nil {
 		return runnerPrefs{}, errors.New("程序正在退出")
 	}
 	if a.phase != "" {
@@ -275,7 +278,7 @@ func (a *runnerApp) pairDevice(ctx context.Context, address, name, code string) 
 // sharing never starts another worker or changes the primary connection.
 func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, add bool, target string) error {
 	a.mu.Lock()
-	p, phase, closed, recoveryFailed := a.prefs, a.phase, a.closed, a.recoveryFailed
+	p, phase, closed, recoveryFailed := a.prefs, a.phase, a.closed || a.updateReady, a.recoveryFailed
 	a.mu.Unlock()
 	if closed || a.ctx.Err() != nil {
 		return errors.New("程序正在退出")
@@ -344,6 +347,9 @@ func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, ad
 	p.ResumeAt = nil // Consent to resume on the previous team does not transfer.
 	a.mu.Lock()
 	err = a.saveLocked(p)
+	if err == nil {
+		a.resumeOnUpdate = false // Consent never transfers to a new pairing.
+	}
 	if err == nil && a.phase == "share" {
 		select {
 		case a.resourcesChanged <- struct{}{}:
@@ -418,7 +424,7 @@ func (a *runnerApp) currentResources() worker.Resources {
 // The worker snapshots only the persisted resources, never a partially saved draft.
 func (a *runnerApp) reserve(cores int, memoryMiB float64, policy admissionEdits) error {
 	a.mu.Lock()
-	p, closed := a.prefs, a.closed
+	p, closed := a.prefs, a.closed || a.updateReady
 	a.mu.Unlock()
 	if closed || a.ctx.Err() != nil {
 		return errors.New("程序正在退出")
@@ -479,6 +485,10 @@ func (a *runnerApp) start(r *http.Request) error {
 func (a *runnerApp) startSharing(ctx context.Context) error {
 	// Both the panel and CLI hold actions throughout this transition.
 	a.mu.Lock()
+	if a.updating {
+		a.mu.Unlock()
+		return errors.New("程序正在退出")
+	}
 	alreadySharing := a.phase == "share" && !a.closed
 	a.mu.Unlock()
 	if alreadySharing {
@@ -513,6 +523,13 @@ func (a *runnerApp) startSharing(ctx context.Context) error {
 	cfg := worker.Config{StateDir: a.dir, Resources: a.currentResources, ResourcesChanged: a.resourcesChanged, Drain: a.drain}
 	if p.ResumeAt != nil {
 		cfg.OnReady = func() error { return a.consumeTimedPause(p.ResumeAt) }
+	} else if a.resumeOnUpdate {
+		cfg.OnReady = func() error {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			a.resumeOnUpdate = false
+			return nil
+		}
 	}
 	a.wg.Add(1)
 	go func() {
@@ -525,7 +542,7 @@ func (a *runnerApp) startSharing(ctx context.Context) error {
 		})
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		startupFailed := a.phase == "share" && p.ResumeAt != nil && a.prefs.ResumeAt == p.ResumeAt
+		startupFailed := a.phase == "share" && (a.resumeOnUpdate || p.ResumeAt != nil && a.prefs.ResumeAt == p.ResumeAt)
 		a.phase, a.drain = "", nil
 		a.changed()
 		a.status = worker.Status{}
@@ -758,9 +775,9 @@ func (a *runnerApp) teamHeartbeat(team runnerTeam, h protocol.Heartbeat, resourc
 		return
 	}
 	switch {
-	case (current.Paused || current.Draining) && a.activeFor(team.ID) > 0:
+	case (a.updating || current.Paused || current.Draining) && a.activeFor(team.ID) > 0:
 		h.State = "draining"
-	case current.Paused || current.Draining:
+	case a.updating || current.Paused || current.Draining:
 		h.State = "paused"
 	case h.State == "available" && (a.phase != "share" || a.prefs.Resources != resources || a.status != status ||
 		len(a.activeLeases) != status.ActiveVMs || len(a.activeLeases) >= resources.Limit()):
