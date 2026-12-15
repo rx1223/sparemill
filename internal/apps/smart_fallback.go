@@ -7,7 +7,7 @@ const smartRoute = `jobs:
     permissions:
       actions: read
       statuses: read
-    uses: rx1223/sparemill/.github/workflows/route.yml@30f4aa8f9f9b594797199de7f9dfd1217a115176
+    uses: rx1223/sparemill/.github/workflows/route.yml@3e992a844282325c169f02f9a2f51e1646a442b5
 `
 
 // Mirror the saved trust policy in the caller. A PR-only gate can go

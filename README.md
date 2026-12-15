@@ -251,7 +251,7 @@ jobs:
     permissions:
       actions: read
       statuses: read
-    uses: rx1223/sparemill/.github/workflows/route.yml@30f4aa8f9f9b594797199de7f9dfd1217a115176
+    uses: rx1223/sparemill/.github/workflows/route.yml@3e992a844282325c169f02f9a2f51e1646a442b5
   test:
     needs: route
     runs-on: ${{ github.run_attempt == '1' && needs.route.outputs.runner || 'ubuntu-latest' }}
@@ -264,7 +264,9 @@ For **eight parallel shards**, add `with: { slots: 8 }` to `route`, retain the m
 runs-on: ${{ github.run_attempt == '1' && fromJSON(needs.route.outputs.runners || '[]')[strategy.job-index] || 'ubuntu-latest' }}
 ```
 
-- Use one route per job or parallel matrix. Set a distinct `key` for each route (1–16 lowercase letters or digits). Set `slots` to the matrix size (1–16) and tune `wait-seconds` (15–300). When the first runners are ready, each gets one unique label and remaining shards go to GitHub. Manual reruns use GitHub to avoid reusing expired labels.
+- Use one route per job or parallel matrix. Set a distinct `key` for each route (1–16 lowercase letters or digits). Set `slots` to the matrix size (1–16) and tune `wait-seconds` (15–300).
+- After the first runner is ready, the route waits up to 10 seconds for more runners within the original `wait-seconds` limit. A single job starts immediately, as does a matrix with all slots ready. Each ready runner takes one shard. GitHub hosts the rest.
+- If your workflow or Coordinator still shows an older `route.yml@` revision, copy the `uses` line above to enable this window and up to two retries for temporary GitHub read errors. Manual reruns use GitHub to avoid reusing expired labels.
 - The decision happens **before** GitHub queues the test. A late VM cannot start a second copy. A runner lost after handoff cannot be replaced by this route. Avoid approval gates, concurrency delays or `max-parallel` limits after routing because idle runners expire.
 - To return to local-only CI, remove `route` and its dependency, then restore `runs-on: sparemill`. Disabling only the Coordinator switch leaves routed workflows using GitHub.
 

@@ -231,7 +231,7 @@ jobs:
     permissions:
       actions: read
       statuses: read
-    uses: rx1223/sparemill/.github/workflows/route.yml@30f4aa8f9f9b594797199de7f9dfd1217a115176
+    uses: rx1223/sparemill/.github/workflows/route.yml@3e992a844282325c169f02f9a2f51e1646a442b5
   test:
     needs: route
     runs-on: ${{ github.run_attempt == '1' && needs.route.outputs.runner || 'ubuntu-latest' }}
@@ -244,7 +244,9 @@ jobs:
 runs-on: ${{ github.run_attempt == '1' && fromJSON(needs.route.outputs.runners || '[]')[strategy.job-index] || 'ubuntu-latest' }}
 ```
 
-- 一个路由只供一个任务或一组并行分片使用。多个路由要分别设置不同的 `key`（1–16 位小写字母或数字）。`slots` 填分片数（1–16），`wait-seconds` 可调整为 15–300 秒。首批本地 Runner 就绪后，每台分到一个独立标签，其余分片直接交给 GitHub。手动重跑会走 GitHub，避免复用已过期的标签。
+- 一个路由只供一个任务或一组并行分片使用。多个路由要分别设置不同的 `key`（1–16 位小写字母或数字）。`slots` 填分片数（1–16），`wait-seconds` 可调整为 15–300 秒。
+- 第一台本地 Runner 就绪后，路由最多再等 10 秒，总等待时间仍受 `wait-seconds` 限制。单个任务可立即分配，多个分片在本地名额够用时也会提前分配。每台就绪的 Runner 接一个分片，其余分片交给 GitHub 托管。
+- 如果工作流或 Coordinator 的示例仍引用旧版 `route.yml@`，换成上面的 `uses` 行即可开启收集窗口。读取 GitHub 时遇到临时故障，路由最多重试两次。手动重跑会走 GitHub，避免复用已过期的标签。
 - **在测试进入 GitHub 队列之前**决定去向。迟到的虚拟机不会再启动一份测试。交接后设备掉线不在此兜底范围内。空闲 Runner 会过期，路由后应避免人工审批、并发排队或 `max-parallel` 限制。
 - 恢复纯本地运行时，移除 `route` 和对应依赖，改回 `runs-on: sparemill`。仅关闭管理端开关会让仍在使用路由的工作流走 GitHub。
 
