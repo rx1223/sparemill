@@ -77,6 +77,10 @@ func TestUpdateChoiceSurvivesRestartAndNeverAuthorizesInBackground(t *testing.T)
 		return 4
 	})
 	defer w.close()
+	if view := w.nativeView("en"); view["busy"] != false || view["next_check"] == "" {
+		t.Fatal("restart must queue a staggered automatic check", view)
+	}
+	w.start(false) // Simulate the delayed startup check.
 	if v := completedCheck(t, w); !v.Automatic || v.Staged || !strings.Contains(v.Message, "v0.16.0") {
 		t.Fatal(v)
 	}

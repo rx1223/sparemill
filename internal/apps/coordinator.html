@@ -294,7 +294,8 @@
   <h3 id="hosted-heading">GitHub 托管 Runner 兜底</h3>
   <label><input type="checkbox" name="hostedFallback" {{if .HostedFallback}}checked{{end}} aria-describedby="hosted-hint hosted-cost"> 本地算力不足时允许新任务使用 GitHub 托管的 Linux Runner</label>
   <input type="hidden" name="hostedFallback" value="off">
-  <p id="hosted-hint">保留 <code>runs-on: sparemill</code> 的任务仍只在本地跑。如需开启，请为本仓库的 GitHub App 或个人令牌授予 <strong>Variables 读写权限</strong>。选定默认架构，默认规格不超过 2 vCPU、8192 MiB。选择「自动选择架构」后，托管任务使用 x64。勾选并验证保存后，替换需要兜底的任务中 <code>runs-on</code> 这一行。</p>
+  <p id="hosted-hint">保留 <code>runs-on: sparemill</code> 的任务仍只在本地跑。如需开启，请为本仓库的 GitHub App 或个人令牌授予 <strong>Variables 读写权限</strong>。选定默认架构，默认规格不超过 2 vCPU、8192 MiB。选择「自动选择架构」后，托管任务使用 x64。勾选后点「验证并保存配置」。管理端会自动创建缺失的仓库变量 <code>SPAREMILL_HOSTED</code>，先设为 <code>local</code>，之后自动维护。工作流只需读取该变量。替换需要兜底的任务的 <code>runs-on</code> 行，保留分支和事件限制。</p>
+  <p class="muted">可到 GitHub 仓库的 Settings → Secrets and variables → Actions → Variables 查看。请勿在此填写令牌。若已有值无法识别，管理端会提示冲突并保留原值。</p>
   <p id="hosted-cost" class="notice">GitHub 可能收取托管费用。管理端离线时，GitHub 沿用上次发布的 <code>SPAREMILL_HOSTED</code> 变量值。已排队或正在运行的任务不会改派。</p>
   {{if .Hosted.Error}}<p class="error" role="alert">{{.Hosted.Error}}</p>{{end}}
   {{if .Hosted.Enabled}}

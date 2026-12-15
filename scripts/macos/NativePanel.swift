@@ -360,12 +360,14 @@ private struct NativeUpdates: View {
         let available = state["available"] as? Bool == true
         let staged = state["staged"] as? Bool == true
         let postponed = state["postponed"] as? Bool == true
+        let limited = state["rate_limited"] as? Bool == true
+        let automatic = state["automatic"] as? Bool == true
         Form {
             Section(model.t("Software Updates", "软件更新")) {
                 LabeledContent(model.t("Installed version", "已安装版本"), value: model.version)
                 Link(model.t("SpareMill releases on GitHub", "在 GitHub 查看余力发布记录"),
                      destination: URL(string: "https://github.com/rx1223/sparemill/releases")!)
-                Toggle(model.t("Automatically check for updates", "自动检查更新"), isOn: Binding(get: { state["automatic"] as? Bool ?? false }, set: { model.perform("update-auto", ["enabled": String($0)]) }))
+                Toggle(model.t("Automatically check for updates", "自动检查更新"), isOn: Binding(get: { automatic }, set: { model.perform("update-auto", ["enabled": String($0)]) }))
                     .disabled(!available || model.busy)
                 if staged, let target = state["target"] as? String, !target.isEmpty {
                     LabeledContent(model.t("Ready to install", "待安装版本"), value: target)
@@ -384,15 +386,20 @@ private struct NativeUpdates: View {
                     } else {
                         Button(model.t("Check for Updates", "检查更新")) { model.perform("update-check") }
                             .fixedSize()
-                            .disabled(!available || checking || model.busy)
+                            .disabled(!available || checking || limited || model.busy)
                     }
                 }
                 if let checked = state["last_check"] as? String, !checked.isEmpty {
                     LabeledContent(model.t("Last checked", "上次检查"), value: checked)
                 }
+                if let next = state["next_check"] as? String, !next.isEmpty {
+                    let label = !automatic ? model.t("Check again after", "可再次检查时间")
+                        : limited ? model.t("Automatic retry", "自动重试时间") : model.t("Next check", "下次检查")
+                    LabeledContent(label, value: next)
+                }
                 if available {
-                    Text(model.t("When enabled, automatic checks run at launch and every six hours. For both manual and automatic checks, once an update is verified, SpareMill stops taking new jobs. The app restarts when all jobs and cleanup finish, then restores your sharing or pause state.",
-                                 "开启自动检查后，余力会在启动时及每 6 小时检查一次。无论手动还是自动检查，新版验证通过后，余力会在空闲时自动重启。如果还有任务，会先停止接新任务，等所有任务和清理工作完成。自动重启成功后，会恢复原来的共享或暂停状态。"))
+                    Text(model.t("When enabled, automatic checks start shortly after launch and repeat about every six hours. If an update is ready, SpareMill pauses new jobs, waits for jobs and cleanup to finish, then restarts and restores your sharing or pause state.",
+                                 "开启自动检查后，应用会在启动后稍等片刻再检查，之后约每 6 小时检查一次。新版就绪后先暂停接单，等任务及清理完成再自动重启，并恢复原先的共享或暂停状态。"))
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text(model.t("Automatic updates are unavailable in this build. Download the latest Mac app from GitHub.",

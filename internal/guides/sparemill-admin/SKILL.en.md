@@ -56,7 +56,9 @@ To switch saved credentials for the selected repository, use `configure` with th
 
 Keep `runs-on: sparemill` for local jobs. Fallback is off by default. Confirm approval for potential charges, a known `default_arch` and a default VM of at most 2 CPUs and 8 GiB. The App or PAT needs repository Variables read/write permission. For a new App, add `--variables-write` to `github connect --personal` or `github connect --org ORGANIZATION`.
 
-Add `--hosted-fallback=true` to the current `configure` command, preserving the repository and size. Verify `hosted_fallback`, `hosted.target` and `hosted.error` in `status --json`. Use the exact `hosted.runs_on` expression only in approved jobs that can run in either environment.
+Add `--hosted-fallback=true` to the current `configure` command, preserving the repository and size. Verify `hosted_fallback`, `hosted.target` and `hosted.error` in `status --json`. Use the exact `hosted.runs_on` expression only in approved jobs that can run in either environment. Preserve branch and event restrictions.
+
+This command or **Verify and Save** in the app creates the repository Actions variable `SPAREMILL_HOSTED` if missing. Coordinator sets it to `local` initially and manages it automatically. It reports a conflict without overwriting an unknown value. The workflow only reads it. Check **Settings → Secrets and variables → Actions → Variables** on GitHub. Never put a token there.
 
 ```yaml
 runs-on: ${{ vars.SPAREMILL_HOSTED == 'arm64' && 'ubuntu-24.04-arm' || vars.SPAREMILL_HOSTED == 'x64' && 'ubuntu-24.04' || 'sparemill' }}

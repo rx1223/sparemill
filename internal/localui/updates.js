@@ -1,6 +1,8 @@
 (async function refreshUpdateStatus() {
   const status = document.getElementById('update-status');
-  if (!status || (status.dataset.busy !== 'true' && status.dataset.staged !== 'true')) return;
+  if (!status) return;
+  const active = status.dataset.busy === 'true' || status.dataset.staged === 'true' || status.dataset.limited === 'true';
+  if (!active && status.dataset.scheduled !== 'true') return;
   try {
     const response = await fetch('/updates/status', {cache: 'no-store'});
     if (response.ok) {
@@ -15,5 +17,6 @@
   } catch {
     // Keep the last visible state while this local app is unavailable.
   }
-  setTimeout(refreshUpdateStatus, 2000);
+  // This refresh only reads the local app. It never triggers an upstream check.
+  setTimeout(refreshUpdateStatus, active ? 2000 : 15000);
 })();

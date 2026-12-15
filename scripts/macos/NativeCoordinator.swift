@@ -419,11 +419,15 @@ private struct WorkflowOptions: View {
                 if !routing.value("error").isEmpty { Text(routing.value("error")).foregroundStyle(.orange) }
             }
             if hosted {
-                Text(model.t("Choose a default architecture, up to 2 vCPUs and 8192 MiB. Grant Variables read and write to the GitHub App or token. Save, then replace the runs-on line in each eligible job. Literal sparemill labels always stay local. With Auto Architecture, hosted jobs use x64.",
-                             "选定默认架构，默认规格不超过 2 vCPU、8192 MiB。为 GitHub App 或令牌授予 Variables 读写权限，保存后替换允许兜底的任务的 runs-on 行。固定 sparemill 标签始终在本地执行。选择「自动选择架构」后，托管任务使用 x64。"))
+                Text(model.t("Grant the GitHub App or token Variables read and write access. Choose a default architecture and up to 2 vCPUs and 8192 MiB. Auto Architecture uses x64 for hosted jobs.",
+                             "为 GitHub App 或令牌授予 Variables 读写权限。选定默认架构和规格，上限为 2 vCPU、8192 MiB。选择「自动选择架构」时，托管任务使用 x64。"))
+                Text(model.t("Click Verify and Save. Coordinator creates SPAREMILL_HOSTED if missing, sets it to local initially and manages it automatically. The workflow only reads it. Keep event and branch checks when replacing runs-on. Literal sparemill labels stay local.",
+                             "点「验证并保存」。管理端会自动创建缺失的 SPAREMILL_HOSTED 变量，先设为 local，之后自动维护。工作流只需读取该变量。替换 runs-on 时请保留分支和事件限制。固定 sparemill 标签始终在本地执行。"))
                 snippet(routing.value("runs_on"), model.t("Copy runs-on", "复制 runs-on"))
                 Label(model.t("New runs only. GitHub may bill for 2 vCPU / 8 GB Linux. An outage can leave SPAREMILL_HOSTED set to cloud. Stop Coordinator before setting it to local on GitHub.",
                               "仅影响新运行。GitHub 托管 Linux 为 2 vCPU / 8 GB，可能收费。断网后可能沿用云端设置。应先停用管理端，再到 GitHub 把 SPAREMILL_HOSTED 改为 local。"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                Text(model.t("GitHub → Settings → Secrets and variables → Actions → Variables. Never put a token there. Coordinator reports a conflict and preserves any unrecognized value.",
+                             "可到 GitHub 仓库的 Settings → Secrets and variables → Actions → Variables 查看。请勿在此填写令牌。若已有值无法识别，管理端会提示冲突并保留原值。")).font(.callout).foregroundStyle(.secondary)
                 GitHubLink(title: model.t("Open repository variables", "打开仓库变量"), destination: "https://github.com/" + model.status.value("repository") + "/settings/variables/actions")
             }
         }

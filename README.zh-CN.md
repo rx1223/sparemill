@@ -60,9 +60,10 @@ jobs:
 
 ### Mac 软件自动更新
 
-在任一 App 中选择「软件更新 → 检查更新」。共享端和管理端分别直接读取[余力官方发布页](https://github.com/rx1223/sparemill/releases)，配对前就能检查签名更新。无需登录 GitHub、提供令牌或连接管理端。
+在任一 App 中选择「软件更新 → 检查更新」。配对前就能检查，无需登录 GitHub 或提供令牌。v0.18.0 仍通过公开 API 查询 GitHub Releases。当前分支的构建版改为每次只请求一份 [GitHub Pages 静态清单](https://rx1223.github.io/sparemill/)，安装文件仍从 [GitHub Releases](https://github.com/rx1223/sparemill/releases) 下载。
 
-- **自动检查更新**默认关闭，每个 App 单独保留偏好。开启后，App 会在启动时和每 6 小时检查一次。如 macOS 需要管理员授权，请点「检查更新」打开系统提示。
+- **自动检查更新**默认关闭，每个 App 单独保留偏好。如 macOS 需要管理员授权，请点「检查更新」打开系统提示。
+- **使用 Pages 的版本**会在开启自动检查时立即检查一次。之后每次启动先随机等待 15–120 秒，后续间隔为 6 小时至 6 小时 30 分钟。「软件更新」显示本地时间。遇到限流时，应用会按服务器给出的时间再随机多等片刻，未给出时间则逐步延长间隔。重开应用仍会保留等待时间。关闭自动检查后，界面只提示何时可以再次手动检查。
 - **v0.17.0 及更早版本**仍需手动重启一次。看到新版已准备好的提示后，等任务完成，从菜单栏退出 App，再从「应用程序」重新打开。只关闭窗口会让 App 继续在后台运行。重新打开后，App 会等旧版后台服务空闲再切换版本。如果升级前正在共享，请在升级后重新开启共享。
 - **从 v0.18.0 开始支持智能更新**。手动或自动检查发现并验证新版后，空闲的 App 会自动重启。如有任务正在运行，共享端会暂停在本机接新任务，管理端会暂停分配所有仓库的新任务。两个 App 都会等各自的任务和虚拟机清理工作全部完成后再重启。
 - **需要继续接单时**，在「软件更新」中点「推迟重启」，方便时再点「空闲时重启」。这只影响本次更新。如果手动退出，已准备好的更新仍可在退出时安装，需要自行重新打开 App。
@@ -217,8 +218,18 @@ Mac 一体包内含 Multipass 1.17.2，组件可离线安装。检测到现有�
 只在团队设备上运行时，继续用 `runs-on: sparemill` 即可。原有架构、规格和 `local-ci-*` 标签都兼容。普通任务如需在本地没有可用设备时使用 GitHub 托管 Linux，可按仓库和任务分别开启。
 
 1. 给目标仓库的 GitHub App 或细粒度 PAT 授予 [Variables 读写权限](https://docs.github.com/en/rest/actions/variables)。新建 App 时可单独勾选。该权限也允许修改仓库的其他 Actions 变量。
-2. 在「仓库」选择默认架构，或由兼容设备自动推荐。默认规格不超过 [GitHub 私库标准 Linux 配置](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)的 2 vCPU 和 8 GB。打开「GitHub 托管兜底」并验证保存。管理端会校验权限，使用仓库变量 `SPAREMILL_HOSTED`。同一仓库只用一个管理端写入该变量。
-3. 从工作流预览复制建议行。已限制为可信事件的任务可直接替换为下面这一行。请保留原有分支和事件限制。
+2. 在「仓库」选择默认架构，或由兼容设备自动推荐。默认规格不超过 [GitHub 私库标准 Linux 配置](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)的 2 vCPU 和 8 GB。开启「GitHub 托管兜底」，点「验证并保存」。管理端会在仓库中自动创建缺失的 Actions 变量 `SPAREMILL_HOSTED`，先将其设为 `local`，之后自动维护。同一仓库只用一个管理端写入该变量。
+3. 工作流只需读取变量。从工作流预览复制建议行，保留原有分支和事件限制。以下示例仅适用于已限定可信事件的任务。
+
+**无需手动创建变量。** 可到 GitHub 仓库的「Settings → Secrets and variables → Actions → Variables」查看。请勿在此填写令牌。若已有同名变量且值无法识别，管理端会提示冲突并保留原值。
+
+如果原来用 `ubuntu-latest`，且已开启「自动选择架构」，可以用下面的简写。收到 `x64` 信号时，GitHub 继续使用 `ubuntu-latest`。本地仍可由 ARM64 或 x64 设备接单。
+
+```yaml
+runs-on: ${{ vars.SPAREMILL_HOSTED == 'x64' && 'ubuntu-latest' || 'sparemill' }}
+```
+
+如果仓库还需要 ARM64 托管选项，请用完整表达式。
 
 ```yaml
 runs-on: ${{ vars.SPAREMILL_HOSTED == 'arm64' && 'ubuntu-24.04-arm' || vars.SPAREMILL_HOSTED == 'x64' && 'ubuntu-24.04' || 'sparemill' }}
@@ -426,6 +437,8 @@ go build -o dist/sparemill-runner ./cmd/runner
 在 macOS 上安装含 Swift 编译器和 AppKit SDK 的 Xcode Command Line Tools，再运行 `./scripts/package.sh` 生成所有发布包和 SHA-256 清单，产物在 `dist/`。构建员工安装包时脚本会下载固定版本的 Canonical 官方原包并核验。已有原包时可设置 `SPAREMILL_MULTIPASS_PKG` 为其绝对路径，复用本地文件。安装向导包含随 Multipass 分发的完整许可。[Canonical 官方发布](https://github.com/canonical/multipass/releases/tag/v1.17.2) · [该版本的 macOS 第三方许可](https://github.com/canonical/multipass/blob/v1.17.2/packaging/macos/LICENCE.html)
 
 Mac 更新使用 Sparkle 2.10.1。发布者以 `SPAREMILL_SIGN_UPDATES=1` 运行打包脚本，将生成的两份 appcast XML 和最终的两个通用 ZIP 一起上传。更新清单和 ZIP 均使用钥匙串内 `sparemill-release-v1` 账户的 Ed25519 密钥签名，后续发布需保留这把密钥。单独分发的构建可以用 `SPAREMILL_UPDATE_PUBLIC_KEY` 和 `SPAREMILL_UPDATE_ACCOUNT` 指定自己的公钥及匹配账户。[Sparkle 发布指南](https://sparkle-project.org/documentation/publishing/)
+
+[Pages 发布流程](.github/workflows/update-pages.yml)先用公钥验证两份签名清单和两个通用 ZIP，再发布[共享端](https://rx1223.github.io/sparemill/updates/runner.json)和[管理端](https://rx1223.github.io/sparemill/updates/coordinator.json)的静态清单。每份清单均包含签名 XML 原文和 SHA-256 校验值。验证失败时保留上一份部署。需要手动刷新时，在 GitHub「Actions → Publish signed Mac updates → Run workflow」选择 `main`，流程会读取最新正式版。签名私钥留在发布用的 Mac 上。
 
 正式分发员工安装包时，在构建机设置 `SPAREMILL_APPLICATION_IDENTITY`（Developer ID Application 证书）、`SPAREMILL_INSTALLER_IDENTITY`（Developer ID Installer 证书）和 `SPAREMILL_NOTARY_PROFILE`（已配置的 notarytool 钥匙串凭据名称），再运行同一构建脚本。脚本签名 Runner 及其安装包，并在 Apple 接受公证、附加并验证公证票据、通过 Gatekeeper 检查后生成最终校验清单。
 

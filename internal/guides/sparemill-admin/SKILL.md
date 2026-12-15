@@ -54,7 +54,9 @@ description: 用余力管理端（SpareMill Coordinator）管理 GitHub 连接�
 
 本地任务沿用 `runs-on: sparemill`。兜底默认关闭。先确认管理员同意可能产生的费用，`default_arch` 已确定，默认 VM 不超过 2 CPU 和 8 GiB。App 或 PAT 需要仓库 Variables 读写权限。新建 App 时可在 `github connect --personal` 或 `github connect --org ORGANIZATION` 后加 `--variables-write`。
 
-在原有 `configure` 命令中保留仓库和规格，加 `--hosted-fallback=true`。用 `status --json` 核对 `hosted_fallback`、`hosted.target` 和 `hosted.error`。仅对已授权且兼容两种环境的任务，原样使用 `hosted.runs_on` 表达式。
+在原有 `configure` 命令中保留仓库和规格，加 `--hosted-fallback=true`。用 `status --json` 核对 `hosted_fallback`、`hosted.target` 和 `hosted.error`。仅对已授权且兼容两种环境的任务，原样使用 `hosted.runs_on` 表达式，保留分支和事件限制。
+
+运行上述命令或在应用中点「验证并保存」，管理端会在仓库中自动创建缺失的 Actions 变量 `SPAREMILL_HOSTED`，先设为 `local`，之后自动维护。若已有值无法识别，管理端会提示冲突并保留原值。工作流只需读取该变量。可到 GitHub 仓库的「Settings → Secrets and variables → Actions → Variables」查看。请勿在此填写令牌。
 
 ```yaml
 runs-on: ${{ vars.SPAREMILL_HOSTED == 'arm64' && 'ubuntu-24.04-arm' || vars.SPAREMILL_HOSTED == 'x64' && 'ubuntu-24.04' || 'sparemill' }}

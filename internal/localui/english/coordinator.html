@@ -294,7 +294,8 @@
   <h3 id="hosted-heading">GitHub-hosted fallback</h3>
   <label><input type="checkbox" name="hostedFallback" {{if .HostedFallback}}checked{{end}} aria-describedby="hosted-hint hosted-cost"> Allow new jobs to use GitHub-hosted Linux when local capacity is unavailable</label>
   <input type="hidden" name="hostedFallback" value="off">
-  <p id="hosted-hint">Keep <code>runs-on: sparemill</code> for local jobs. To opt in, grant your GitHub App or token <strong>Variables read and write</strong> for this repository. Choose a default architecture and defaults up to 2 vCPUs and 8192 MiB. With Auto Architecture, hosted jobs use x64. Enable fallback, verify and save, then replace the <code>runs-on</code> line in each eligible job.</p>
+  <p id="hosted-hint">Keep <code>runs-on: sparemill</code> for local jobs. To opt in, grant your GitHub App or token <strong>Variables read and write</strong> for this repository. Choose a default architecture and defaults up to 2 vCPUs and 8192 MiB. With Auto Architecture, hosted jobs use x64. Enable fallback and click <strong>Verify and save</strong>. Coordinator creates the repository variable <code>SPAREMILL_HOSTED</code> if missing, sets it to <code>local</code> initially and manages it automatically. The workflow only reads it. Replace the <code>runs-on</code> line in eligible jobs, keeping event and branch checks.</p>
+  <p class="muted">View the variable in GitHub under Settings → Secrets and variables → Actions → Variables. Never put a token there. Coordinator reports a conflict if it finds an unknown value and leaves it unchanged.</p>
   <p id="hosted-cost" class="notice">GitHub may charge for hosted minutes. GitHub uses the last published value of <code>SPAREMILL_HOSTED</code> while Coordinator is offline. Already queued or running jobs keep their runner selection.</p>
   {{if .Hosted.Error}}<p class="error" role="alert">{{tr .Hosted.Error}}</p>{{end}}
   {{if .Hosted.Enabled}}

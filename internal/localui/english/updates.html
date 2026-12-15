@@ -2,7 +2,7 @@
 <p><a href="/">Back to home</a></p><h1>Software updates</h1>
 <p>Current version <strong>{{.Version}}</strong> · <a href="https://github.com/rx1223/sparemill/releases" target="_blank" rel="noreferrer">SpareMill releases on GitHub</a></p>
 {{if .Available}}
-<p>When enabled, automatic checks run at launch and every six hours. For both manual and automatic checks, once an update is verified, SpareMill stops taking new jobs. The app restarts when all jobs and cleanup finish, then restores your sharing or pause state.</p>
+<p>When enabled, automatic checks start shortly after launch and repeat about every six hours. If an update is ready, SpareMill pauses new jobs, waits for jobs and cleanup to finish, then restarts and restores your sharing or pause state.</p>
 {{template "update-status" .}}
 <form method="post" action="/updates">
 {{if .Automatic}}<p>Automatic checks are on.</p><button class="secondary" name="action" value="disable">Turn off automatic checks</button>{{else}}<p>Automatic checks are off.</p><button name="action" value="enable">Turn on automatic checks</button>{{end}}
@@ -12,16 +12,17 @@
 {{else}}<p>Automatic updates are available in the packaged Mac apps. For Linux and standalone executables, download the latest release from GitHub.</p>{{end}}
 {{end}}
 {{define "update-status"}}
-<section class="card" id="update-status" data-busy="{{.Busy}}" data-staged="{{.Staged}}">
+<section class="card" id="update-status" data-busy="{{.Busy}}" data-staged="{{.Staged}}" data-scheduled="{{if .NextCheck}}true{{else}}false{{end}}" data-limited="{{.RateLimited}}">
 <h2>Update status</h2>
 {{if .Staged}}{{if .Target}}<p>Ready to install <strong>{{.Target}}</strong></p>{{end}}{{end}}
 {{if .Message}}<p role="status">{{tr .Message}}</p>{{end}}
 {{if .LastCheck}}<p class="muted">Last checked {{.LastCheck}}</p>{{end}}
+{{if .NextCheck}}<p>{{if not .Automatic}}Check again after{{else if .RateLimited}}Automatic retry{{else}}Next check{{end}} <strong>{{.NextCheck}}</strong></p>{{end}}
 <form method="post" action="/updates">
 {{if .Staged}}
   {{if .Postponed}}<button name="action" value="resume">Restart when idle</button>
   {{else}}<button class="secondary" name="action" value="later">Postpone restart</button>{{end}}
-{{else}}<button class="secondary" name="action" value="check" {{if .Busy}}disabled{{end}}>Check for updates</button>{{end}}
+{{else}}<button class="secondary" name="action" value="check" {{if or .Busy .RateLimited}}disabled{{end}}>Check for updates</button>{{end}}
 </form>
 </section>
 {{end}}

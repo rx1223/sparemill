@@ -60,9 +60,10 @@ On a Mac running v0.16.2 or later, use [Software Updates](#mac-app-updates). For
 
 ### Mac app updates
 
-Open **Software Updates → Check for Updates** in either app. Runner and Coordinator each read [SpareMill Releases](https://github.com/rx1223/sparemill/releases) directly. Both can check for signed updates before pairing, without a GitHub login, token or connection to a Coordinator.
+Open **Software Updates → Check for Updates** in either app. You can check before pairing, without signing in to GitHub or providing a token. Version 0.18.0 still checks GitHub Releases through the public API. Builds from this branch use a [GitHub Pages feed](https://rx1223.github.io/sparemill/) with one static request per check. Downloads stay on [GitHub Releases](https://github.com/rx1223/sparemill/releases).
 
-- **Automatic checks** are optional and off by default. Each app keeps its own preference. Turn on **Automatically check for updates** to check at launch and every six hours. If macOS needs administrator approval, select **Check for Updates** to open the prompt.
+- **Automatic checks** are optional and off by default. Each app stores its own preference. If macOS needs administrator approval, select **Check for Updates** to open the prompt.
+- **Scheduling in the Pages build.** Enabling checks runs one immediately. Later launches wait 15–120 seconds, then checks run about every 6–6½ hours. **Software Updates** shows the next check in local time. If the service limits requests, the app waits for the server’s deadline and adds a short random delay. Without a deadline it gradually increases the wait. Restarting preserves the wait. With automatic checks off, the app shows when you can check again and leaves the retry to you.
 - **v0.17.0 and earlier.** Once an update is ready, let active jobs finish. Quit from the menu bar and reopen the app from Applications once to complete the upgrade. Closing the window leaves the app running. On reopening, the app waits for the old background service to become idle before switching versions. If you were sharing before the upgrade, choose **Start Sharing** to resume.
 - **Smart updates from v0.18.0 onward.** After a manual or automatic check verifies an update, an idle app restarts automatically. A busy Runner stops accepting new jobs on this computer. Coordinator stops assigning new jobs across all its repositories. Each app waits for its active jobs and VM cleanup to finish before restarting.
 - **Postpone a restart.** In **Software Updates**, choose **Postpone Restart** to allow new jobs again. When convenient, choose **Restart When Idle**. This affects only the current update. If you quit manually, the staged update can install on exit. Reopen the app yourself.
@@ -237,8 +238,18 @@ Each waiting job has an action next to its reason. Open the affected workflow, s
 Keep `runs-on: sparemill` to run only on team devices. Existing architecture, VM size and `local-ci-*` labels keep working. To let an ordinary job use GitHub-hosted Linux when the pool has no capacity, opt in once per repository and job.
 
 1. Grant the GitHub App installation or fine-grained PAT [Variables read and write](https://docs.github.com/en/rest/actions/variables) for the repository. New App registrations can request this permission separately. It lets the credential change other Actions variables too.
-2. In **Repositories**, select a default architecture or let a compatible device supply it. Set the default VM size within [GitHub's private Linux runner limits](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) of 2 vCPUs and 8 GB. Enable **GitHub-hosted fallback** and save. Coordinator verifies access and reserves the repository variable `SPAREMILL_HOSTED`. Use one Coordinator per repository.
-3. Copy the suggested line in the workflow review. For jobs already limited to trusted events, the complete replacement is below. Preserve any existing event and branch checks.
+2. In **Repositories**, select a default architecture or let a compatible device supply it. Set the default VM size within [GitHub's private Linux runner limits](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) of 2 vCPUs and 8 GB. Enable **GitHub-hosted fallback** and click **Verify and Save**. Coordinator creates the repository Actions variable `SPAREMILL_HOSTED` if missing, sets it to `local` initially and manages it automatically. Use one Coordinator per repository.
+3. The workflow only reads the variable. Copy the suggested line from the workflow review and preserve existing event and branch checks. Use the examples below only for jobs already restricted to trusted events.
+
+**You don’t need to create the variable.** View it in the GitHub repository under **Settings → Secrets and variables → Actions → Variables**. Never put a token there. Coordinator leaves an unrecognized value untouched and reports a conflict.
+
+If you already use `ubuntu-latest` and have **Auto Architecture** enabled, this shorter line keeps `ubuntu-latest` for hosted runs. The `x64` signal selects GitHub’s hosted runner. Either architecture can run locally.
+
+```yaml
+runs-on: ${{ vars.SPAREMILL_HOSTED == 'x64' && 'ubuntu-latest' || 'sparemill' }}
+```
+
+For repositories that also need the ARM64 hosted option, use the full expression.
 
 ```yaml
 runs-on: ${{ vars.SPAREMILL_HOSTED == 'arm64' && 'ubuntu-24.04-arm' || vars.SPAREMILL_HOSTED == 'x64' && 'ubuntu-24.04' || 'sparemill' }}
@@ -447,6 +458,8 @@ Both binaries support `--version`, `--no-browser` and `--data-dir`. Use `--no-br
 On macOS, install Xcode Command Line Tools with the Swift compiler and AppKit SDK, then run `./scripts/package.sh` to build all release packages and their SHA-256 manifest in `dist/`. To build the employee installer, the script downloads and verifies a pinned Canonical package. Set `SPAREMILL_MULTIPASS_PKG` to the absolute path of an existing copy to reuse it. The installation wizard includes the full license text supplied with Multipass. [Canonical release](https://github.com/canonical/multipass/releases/tag/v1.17.2) · [macOS third-party licenses](https://github.com/canonical/multipass/blob/v1.17.2/packaging/macos/LICENCE.html)
 
 Official Mac releases use Sparkle 2.10.1. The publisher builds with `SPAREMILL_SIGN_UPDATES=1` and uploads the two generated appcast XML files beside the final universal ZIPs. Both feeds and archives are signed with the publisher's Ed25519 Keychain identity (`sparemill-release-v1`). Retain that identity for subsequent releases. For a separately distributed build, supply your own public key via `SPAREMILL_UPDATE_PUBLIC_KEY` and matching account via `SPAREMILL_UPDATE_ACCOUNT`. [Sparkle publishing guide](https://sparkle-project.org/documentation/publishing/)
+
+The [Pages workflow](.github/workflows/update-pages.yml) verifies both signed appcasts and both universal ZIPs with the public key before deploying. Each [Runner](https://rx1223.github.io/sparemill/updates/runner.json) or [Coordinator](https://rx1223.github.io/sparemill/updates/coordinator.json) manifest includes the original signed XML and SHA-256 digests. A failed verification keeps the previous deployment live. For a manual refresh, run **Actions → Publish signed Mac updates → Run workflow** on `main`. It always reads the latest stable release. The signing key stays on the release Mac.
 
 To distribute a signed Mac employee installer, set `SPAREMILL_APPLICATION_IDENTITY` to the Developer ID Application identity, `SPAREMILL_INSTALLER_IDENTITY` to the Developer ID Installer identity and `SPAREMILL_NOTARY_PROFILE` to the name of a configured notarytool Keychain profile. Run the same build script. It signs Runner and its installer, waits for Apple to accept notarization, staples and validates the ticket, and checks the installer with Gatekeeper before generating the final checksums.
 

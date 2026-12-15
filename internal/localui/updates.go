@@ -34,12 +34,13 @@ var updatesPage = NewPage("软件更新", updatesBody)
 
 type updatePreferences struct {
 	Automatic bool `json:"automatic"`
+	updateBackoff
 }
 
 type updateView struct {
-	Role, Version, Message, LastCheck, Target string
-	Postponed                                 bool
-	Available, Automatic, Busy, Staged        bool
+	Role, Version, Message, LastCheck, NextCheck, Target string
+	Postponed, RateLimited                               bool
+	Available, Automatic, Busy, Staged                   bool
 }
 
 type updateAction int
@@ -69,6 +70,8 @@ type desktopUpdates struct {
 	lastPoll    time.Time
 	expire      *time.Timer
 	committed   bool
+	next        *time.Timer
+	backoff     updateBackoff
 }
 
 func bundledSparkle(role string, peer *atomic.Pointer[net.UnixConn]) runSparkle {
@@ -135,31 +138,18 @@ func newDesktopUpdates(ctx context.Context, role, dir string, openFeed openUpdat
 	if err := store.Load(u.prefsPath, &prefs); err != nil {
 		u.view.Message = "无法读取更新偏好，请重新保存。"
 	} else {
-		u.view.Automatic = prefs.Automatic
+		u.view.Automatic, u.backoff = prefs.Automatic, prefs.updateBackoff
 	}
-	if u.view.Available {
-		u.start(false)
-		u.wg.Add(1)
-		go func() {
-			defer u.wg.Done()
-			ticker := time.NewTicker(6 * time.Hour)
-			defer ticker.Stop()
-			for {
-				select {
-				case <-ctx.Done():
-					return
-				case <-ticker.C:
-					u.start(false)
-				}
-			}
-		}()
-	}
+	u.mu.Lock()
+	u.scheduleLocked(startupDelay())
+	u.mu.Unlock()
 	return u
 }
 
 func (u *desktopUpdates) close() {
 	u.mu.Lock()
 	u.stop()
+	u.stopScheduleLocked()
 	if u.expire != nil {
 		u.expire.Stop()
 		u.expire = nil
@@ -171,9 +161,18 @@ func (u *desktopUpdates) close() {
 func (u *desktopUpdates) start(manual bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
+	u.startLocked(manual)
+}
+
+func (u *desktopUpdates) startLocked(manual bool) {
 	if u.ctx.Err() != nil || !u.view.Available || u.view.Busy || u.view.Staged || (!manual && !u.view.Automatic) {
 		return
 	}
+	if u.backoff.RetryAt > time.Now().Unix() {
+		u.scheduleLocked(0)
+		return
+	}
+	u.stopScheduleLocked()
 	ctx, cancel := context.WithTimeout(u.ctx, 10*time.Minute)
 	u.view.Busy, u.view.Message = true, "正在检查 GitHub 上的 SpareMill 更新…"
 	u.cancelCheck = cancel
@@ -181,7 +180,7 @@ func (u *desktopUpdates) start(manual bool) {
 	go func() {
 		defer u.wg.Done()
 		defer cancel()
-		message, staged := u.check(ctx, manual)
+		message, staged, limited := u.check(ctx, manual)
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		if ctx.Err() != nil && !staged {
@@ -194,6 +193,7 @@ func (u *desktopUpdates) start(manual bool) {
 		u.view.Busy, u.view.Staged, u.view.Message = false, staged, message
 		u.view.LastCheck = time.Now().Format("2006-01-02 15:04")
 		u.cancelCheck = nil
+		u.finishScheduleLocked(limited, ctx.Err() != nil)
 		if staged {
 			// Stop accepting jobs at the staging acknowledgement, rather
 			// than waiting for the next six-second menu poll.
@@ -206,10 +206,12 @@ func (u *desktopUpdates) start(manual bool) {
 	}()
 }
 
-func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool) {
+func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool, *updatefeed.RateLimitError) {
 	feed, err := u.openFeed(ctx, u.view.Role)
 	if err != nil {
-		return err.Error(), false
+		var limited *updatefeed.RateLimitError
+		errors.As(err, &limited)
+		return err.Error(), false, limited
 	}
 	defer feed.Close()
 	code := u.execute(ctx, feed.URL, probeUpdate)
@@ -223,30 +225,33 @@ func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool) 
 			u.mu.Lock()
 			u.view.Target = feed.Version
 			u.mu.Unlock()
-			return "新版已准备好，正在检查设备状态。", true
+			return "新版已准备好，正在检查设备状态。", true, nil
 		}
+	}
+	if limited := feed.RateLimit(); limited != nil {
+		return limited.Error(), false, limited
 	}
 	switch code {
 	case 4:
-		return fmt.Sprintf("已检查 GitHub 发布的 v%s，当前没有更新的兼容版本。", feed.Version), false
+		return fmt.Sprintf("已检查 GitHub 发布的 v%s，当前没有更新的兼容版本。", feed.Version), false, nil
 	case 3, 6:
-		return "macOS 需要你的确认。点「立即检查更新」，按系统提示继续。", false
+		return "macOS 需要你的确认。点「立即检查更新」，按系统提示继续。", false, nil
 	case 5:
-		return "已取消系统授权，稍后可再检查。", false
+		return "已取消系统授权，稍后可再检查。", false, nil
 	case 8:
-		return "当前账号无法替换这个 App。请让管理员授权，或通过公司软件渠道升级。", false
+		return "当前账号无法替换这个 App。请让管理员授权，或通过公司软件渠道升级。", false, nil
 	case 9:
-		return "无法确认正在运行的应用。请从访达的「应用程序」打开余力，再检查更新。", false
+		return "无法确认正在运行的应用。请从访达的「应用程序」打开余力，再检查更新。", false, nil
 	case 2:
-		return "发现需要手动升级的主版本，请查看发布页。", false
+		return "发现需要手动升级的主版本，请查看发布页。", false, nil
 	default:
-		return "暂时无法验证或下载 SpareMill 更新。请检查网络或前往 GitHub 发布页。", false
+		return "暂时无法验证或下载 SpareMill 更新。请检查网络或前往 GitHub 发布页。", false, nil
 	}
 }
 
 func (u *desktopUpdates) setAutomatic(enabled bool) error {
 	u.mu.Lock()
-	if err := store.Save(u.prefsPath, updatePreferences{Automatic: enabled}); err != nil {
+	if err := store.Save(u.prefsPath, updatePreferences{Automatic: enabled, updateBackoff: u.backoff}); err != nil {
 		u.mu.Unlock()
 		return err
 	}
@@ -257,21 +262,27 @@ func (u *desktopUpdates) setAutomatic(enabled bool) error {
 	if !enabled && u.cancelCheck != nil {
 		u.cancelCheck()
 	}
-	u.mu.Unlock()
 	if enabled {
-		u.start(false)
+		// Explicit opt-in checks immediately, without requesting authorization.
+		u.startLocked(false)
+	} else {
+		u.scheduleLocked(0)
 	}
+	u.mu.Unlock()
 	return nil
 }
 
 func (u *desktopUpdates) nativeView(lang string) map[string]any {
-	u.mu.Lock()
-	v := u.view
-	u.mu.Unlock()
+	v := u.snapshot()
 	if lang == "en" {
 		v.Message = EnglishMessage(v.Message)
 	}
-	return map[string]any{"available": v.Available, "automatic": v.Automatic, "busy": v.Busy, "staged": v.Staged, "postponed": v.Postponed, "target": v.Target, "message": v.Message, "last_check": v.LastCheck, "version": v.Version, "role": v.Role}
+	return map[string]any{
+		"available": v.Available, "automatic": v.Automatic, "busy": v.Busy,
+		"staged": v.Staged, "postponed": v.Postponed, "target": v.Target,
+		"message": v.Message, "last_check": v.LastCheck, "next_check": v.NextCheck,
+		"rate_limited": v.RateLimited, "version": v.Version, "role": v.Role,
+	}
 }
 
 func (u *desktopUpdates) serve(w http.ResponseWriter, r *http.Request) {
@@ -309,9 +320,7 @@ func (u *desktopUpdates) serve(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(updatesJS))
 		return
 	}
-	u.mu.Lock()
-	v := u.view
-	u.mu.Unlock()
+	v := u.snapshot()
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	page := "page"
 	if r.URL.Path == "/updates/status" {

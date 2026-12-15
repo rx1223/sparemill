@@ -11,12 +11,28 @@ import (
 	"github.com/rx1223/sparemill/internal/store"
 )
 
-// Feed lasts only for one Sparkle check. GitHub's signed appcasts refer to
+// Feed lasts only for one Sparkle check. SpareMill's signed appcasts refer to
 // an adjacent ZIP. Serve those exact bytes together on loopback so Sparkle
 // never needs GitHub credentials or a long-lived download endpoint.
 type Feed struct {
 	URL, Version string
 	server       *http.Server
+	edition      *edition
+}
+
+// RateLimit reports an upstream limit hit during Sparkle's archive download.
+// Its local HTTP error alone cannot distinguish throttling from verification failures.
+func (f *Feed) RateLimit() *RateLimitError {
+	if f.edition == nil {
+		return nil
+	}
+	e := f.edition
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.limited == nil {
+		return nil
+	}
+	return &RateLimitError{RetryAt: e.limited.RetryAt}
 }
 
 func (f *Feed) Close() {
@@ -77,5 +93,5 @@ func (g *repository) open(ctx context.Context, role string) (*Feed, error) {
 		}),
 	}
 	go func() { _ = server.Serve(listener) }()
-	return &Feed{URL: "http://" + host + path + manifest, Version: e.version, server: server}, nil
+	return &Feed{URL: "http://" + host + path + manifest, Version: e.version, server: server, edition: e}, nil
 }
