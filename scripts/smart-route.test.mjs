@@ -70,3 +70,46 @@ test('only valid, ready, distinct slots for this job and attempt can enter the m
   assert.equal((await simulate(()=>[],{jobs:[job,job]})).reason,'ambiguous-route')
   assert.equal((await simulate(()=>[ready(1)],{jobs:[{...job,run_attempt:1}]})).reason,'no-coordinator-response')
 })
+test('collect staggered capacity once, without reordering labels or restarting the window', async () => {
+  const plan = await simulate(t => {
+    if (t >= 10000) return [ready(4)]
+    if (t >= 8000) return [ready(3), ready(2)]
+    if (t >= 1000) return [ready(2), ready(1), ready(2)]
+    return [ready(1)]
+  })
+  assert.equal(plan.reason, 'mixed')
+  assert.deepEqual(plan.runners, [ready(1).description, ready(2).description, ready(3).description, ...hosted.slice(3)])
+  assert.equal(plan.time, 10000)
+})
+test('no delay for single jobs or a full matrix, stop polling when the last slot arrives', async () => {
+  const single = await simulate(() => [ready(1)], {
+    env: {COUNT: '1'}, jobs: [{...job, name: 'sparemill-route-v1-main-1-15'}]
+  })
+  assert.equal(single.reason, 'local')
+  assert.equal(single.time, 0)
+  const full = await simulate(() => hosted.map((_, i) => ready(i)))
+  assert.equal(full.time, 0)
+  const fills = await simulate(t => t ? hosted.map((_, i) => ready(i)) : [ready(1)])
+  assert.equal(fills.reason, 'local')
+  assert.ok(fills.time > 0 && fills.time < 10000)
+})
+test('respect the original deadline even when collecting or waiting on a slow API', async () => {
+  const partial = await simulate(t => t < 10000 ? [preparing] : [ready(1)])
+  assert.equal(partial.time, 15000)
+  assert.equal(partial.reason, 'mixed')
+  const late = await simulate((t, advance) => {
+    if (t === 0) return [ready(1)]
+    advance(10000 - t)
+    return [ready(2)]
+  })
+  assert.deepEqual(late.runners, [ready(1).description, ...hosted.slice(1)])
+  assert.equal(late.time, 10000)
+})
+test('retain ready slots on a follow-up read failure, still surface initial lookup errors', async () => {
+  const fail = () => { throw new Error('lookup failed') }
+  const partial = await simulate(t => t === 0 ? [ready(1)] : fail())
+  assert.equal(partial.reason, 'mixed')
+  assert.deepEqual(partial.runners, [ready(1).description, ...hosted.slice(1)])
+  assert.equal(partial.reads, 3)
+  await assert.rejects(simulate(fail), /lookup failed/)
+})

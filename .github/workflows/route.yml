@@ -92,6 +92,7 @@ jobs:
 
             const marker = 'sparemill-route-v1-' + key + '-' + count + '-' + window
             let deadline = now() + window * 1000
+            const ready = new Set()
             let jobID, preparing = false
             const read = path => request('/repos/' + repo + path, Math.min(8000, Math.max(1, deadline - now())))
             while (now() < deadline) {
@@ -110,9 +111,18 @@ jobs:
               if (jobID && now() < deadline) {
                 const ctx = 'sparemill/route/' + run + '/' + attempt + '/' + jobID
                 const prefix = 'sparemill-jit-' + run + '-' + attempt + '-' + jobID + '-'
-                const messages = await read('/commits/' + sha + '/statuses?per_page=100')
-                if (now() >= deadline) break
-                const ready = new Set()
+                let messages
+                try {
+                  messages = await read('/commits/' + sha + '/statuses?per_page=100')
+                  if (!Array.isArray(messages)) throw new Error('Invalid status response')
+                } catch (error) {
+                  if (!ready.size) throw error
+                  // Extra polls are optional. Keep the slots already confirmed.
+                  break
+                }
+                const observed = now()
+                if (observed >= deadline) break
+                const previous = ready.size
                 for (const msg of messages) {
                   if (msg.context !== ctx || msg.state !== 'success') continue
                   const label = msg.description
@@ -122,15 +132,20 @@ jobs:
                   if (!['User', 'Bot'].includes(msg.creator?.type) || msg.creator.login === 'github-actions[bot]') continue
                   ready.add(label)
                 }
-                if (ready.size) {
-                  // Release all shards together. Slow or absent slots go straight to hosted.
-                  const labels = [...ready].slice(0, count)
-                  labels.forEach((value, index) => { runners[index] = value })
-                  return result(labels.length === count ? 'local' : 'mixed')
+                if (ready.size >= count) break
+                if (!previous && ready.size) {
+                  // Start once, never extend the original preparation deadline.
+                  deadline = Math.min(deadline, observed + 10000)
+                  console.log('SpareMill collecting', ready.size, 'ready, up to', deadline - observed, 'ms remaining')
                 }
               }
               const remaining = deadline - now()
-              if (remaining > 0) await wait(Math.min(5000, remaining))
+              if (remaining > 0) await wait(Math.min(ready.size ? 3000 : 5000, remaining))
+            }
+            if (ready.size) {
+              const labels = [...ready].slice(0, count)
+              labels.forEach((value, index) => { runners[index] = value })
+              return result(labels.length === count ? 'local' : 'mixed')
             }
             return result(preparing ? 'queue-timeout' : 'no-coordinator-response')
           }
