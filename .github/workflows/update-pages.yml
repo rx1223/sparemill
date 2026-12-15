@@ -46,8 +46,8 @@ jobs:
             --pattern 'appcast-runner.xml' --pattern 'appcast-coordinator.xml' \
             --pattern 'sparemill-runner-macos-universal.zip' --pattern 'sparemill-coordinator-macos-universal.zip'
           echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
-      - name: Verify both feeds and archives with the public Ed25519 key
-        run: go run ./scripts/update-pages "$RELEASE_TAG" release site
+      - name: Verify signed updates and build both quick start players
+        run: go run ./scripts/update-pages "$RELEASE_TAG" release site docs
       - uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
         with:
           path: site

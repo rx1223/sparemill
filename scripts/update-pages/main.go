@@ -116,10 +116,15 @@ func publish(tag, source, out string) error {
 }
 
 func main() {
-	if len(os.Args) != 4 {
-		log.Fatal("usage: update-pages vX.Y.Z release-dir new-site-dir")
+	if len(os.Args) != 4 && len(os.Args) != 5 {
+		log.Fatal("usage: update-pages vX.Y.Z release-dir new-site-dir [docs-dir]")
 	}
 	if err := publish(os.Args[1], os.Args[2], os.Args[3]); err != nil {
 		log.Fatal(err)
+	}
+	if len(os.Args) == 5 {
+		if err := publishWatch(os.Args[4], os.Args[3]); err != nil {
+			log.Fatal(err)
+		}
 	}
 }
