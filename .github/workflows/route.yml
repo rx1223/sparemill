@@ -94,7 +94,30 @@ jobs:
             let deadline = now() + window * 1000
             const ready = new Set()
             let jobID, preparing = false
-            const read = path => request('/repos/' + repo + path, Math.min(8000, Math.max(1, deadline - now())))
+            // Share two retries across both read-only endpoints. Stop retrying
+            // once we have a usable plan, or when GitHub asks us to back off.
+            let retries = 0
+            async function read(path) {
+              const endpoint = path.startsWith('/actions/') ? 'jobs' : 'statuses'
+              while (true) {
+                const remaining = deadline - now()
+                if (remaining <= 0) throw new Error('Route deadline reached')
+                try {
+                  return await request('/repos/' + repo + path, Math.min(8000, remaining))
+                } catch (error) {
+                  const timeout = ['TimeoutError', 'AbortError'].includes(error?.name)
+                  const status = Number.isInteger(error?.status) ? error.status : 0
+                  const transient = timeout || error?.network || [500, 502, 503, 504].includes(status)
+                  const delay = 1000 * (retries + 1)
+                  const retry = transient && !error?.backoff && !ready.size && retries < 2 && now() + delay < deadline
+                  const reason = timeout ? 'timeout' : status ? 'HTTP ' + status : error?.network ? 'network' : 'read failed'
+                  console.log('SpareMill', endpoint, reason, retry ? 'retry in ' + delay + ' ms' : 'no retry')
+                  if (!retry) throw error
+                  retries++
+                  await wait(delay)
+                }
+              }
+            }
             while (now() < deadline) {
               if (!jobID) {
                 const page = await read('/actions/runs/' + run + '/jobs?filter=latest&per_page=100')
@@ -152,11 +175,19 @@ jobs:
 
           const env = process.env
           async function request(path, timeout) {
-            const r = await fetch('https://api.github.com' + path, {
-              headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json' },
-              redirect: 'error', signal: AbortSignal.timeout(timeout)
+            let r
+            try {
+              r = await fetch('https://api.github.com' + path, {
+                headers: { Authorization: 'Bearer ' + env.GH_TOKEN, Accept: 'application/vnd.github+json' },
+                redirect: 'error', signal: AbortSignal.timeout(timeout)
+              })
+            } catch (error) {
+              if (error instanceof TypeError) throw Object.assign(new Error('GitHub network error'), { network: true })
+              throw error
+            }
+            if (!r.ok) throw Object.assign(new Error('GitHub HTTP ' + r.status), {
+              status: r.status, backoff: r.headers.has('retry-after')
             })
-            if (!r.ok) throw new Error('GitHub HTTP ' + r.status)
             return r.json()
           }
           const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'))

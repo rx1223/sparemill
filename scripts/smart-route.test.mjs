@@ -23,7 +23,10 @@ async function simulate(messages, options={}) {
   const route=await decide({...base,...options.env},options.event||event,async (path,timeout)=>{
     reads++
     assert.ok(timeout>0 && timeout<=8000)
-    if (path.includes('/actions/runs/123/jobs?')) return {jobs: options.jobs || [job]}
+    if (path.includes('/actions/runs/123/jobs?')) {
+      if (options.lookup) return options.lookup(time, ms => {time+=ms}, timeout)
+      return {jobs: options.jobs || [job]}
+    }
     assert.ok(path.startsWith('/repos/org/project/commits/'+'a'.repeat(40)+'/statuses?'))
     return messages(time, ms=>{time+=ms})
   },()=>time,ms=>{ time+=ms })
@@ -112,4 +115,63 @@ test('retain ready slots on a follow-up read failure, still surface initial look
   assert.deepEqual(partial.runners, [ready(1).description, ...hosted.slice(1)])
   assert.equal(partial.reads, 3)
   await assert.rejects(simulate(fail), /lookup failed/)
+})
+test('retry transient reads before placement without extending the total budget', async () => {
+  const timeout = () => new DOMException('timed out', 'TimeoutError')
+  let jobs = 0, statuses = 0
+  const route = await simulate(() => {
+    if (++statuses === 1) throw Object.assign(new Error('unavailable'), {status: 503})
+    return [ready(1), ready(2)]
+  }, {lookup(t, advance, limit) {
+    if (++jobs === 1) {
+      advance(limit)
+      throw timeout()
+    }
+    return {jobs: [job]}
+  }})
+  assert.equal(route.reason, 'mixed')
+  assert.deepEqual(route.runners, [ready(1).description, ready(2).description, ...hosted.slice(2)])
+  assert.equal(route.time, 15000)
+  assert.equal(jobs, 2)
+  let reads = 0
+  await assert.rejects(simulate(() => { reads++; throw timeout() }), /timed out/)
+  assert.equal(reads, 3)
+  const limits = []
+  await assert.rejects(simulate(() => [], {lookup(t, advance, limit) {
+    limits.push(limit)
+    advance(limit)
+    throw timeout()
+  }}), /timed out/)
+  assert.deepEqual(limits, [8000, 6000])
+})
+test('do not retry denied or rate-limited reads, or delay a plan with ready runners', async () => {
+  for (const status of [401, 403, 404, 429]) {
+    let reads = 0
+    await assert.rejects(simulate(() => {
+      reads++
+      throw Object.assign(new Error('denied'), {status})
+    }), /denied/)
+    assert.equal(reads, 1)
+  }
+  const partial = await simulate(t => {
+    if (t === 0) return [ready(1)]
+    throw new DOMException('timed out', 'TimeoutError')
+  })
+  assert.equal(partial.reads, 3)
+  assert.deepEqual(partial.runners, [ready(1).description, ...hosted.slice(1)])
+})
+test('recover from a network error but respect server backoff', async () => {
+  let attempts = 0
+  const route = await simulate(() => {
+    if (++attempts === 1) throw Object.assign(new Error('network'), {network: true})
+    return hosted.map((_, i) => ready(i))
+  })
+  assert.equal(route.reason, 'local')
+  assert.equal(attempts, 2)
+  let denied = 0
+  await assert.rejects(simulate(() => {
+    denied++
+    throw Object.assign(new Error('wait'), {status: 503, backoff: true})
+  }), /wait/)
+  assert.equal(denied, 1)
 })
