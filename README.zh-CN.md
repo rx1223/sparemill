@@ -4,6 +4,32 @@
 
 **用办公电脑的空闲资源运行 GitHub Actions。** 员工自己决定共享多少 CPU 和内存，也可以随时暂停接单。团队自托管的 **Coordinator** 将可信私库的任务分配给已配对设备。每台电脑上的 **Runner** 为每个任务新建 Ubuntu 24.04 虚拟机，结束后回收虚拟机和磁盘。
 
+## Mac 快速上手 · 1 分 04 秒
+
+[下载应用](#下载) · 已经收到邀请？直接跳到 **0:28**，配对你的 Mac，设置为本机保留的 CPU 和内存。
+
+https://github.com/user-attachments/assets/f718e722-c3f0-4d06-9248-07769d612d79
+
+**0:04** 连接 GitHub 并选择设备池 · **0:19** 邀请设备 · **0:44** 运行任务 · **0:52** 查看运行与回收过程
+
+<details>
+<summary>复制视频里的工作流</summary>
+
+在已接入的私库中，将以下内容保存为 `.github/workflows/quick-check.yml`。提交到默认分支后，打开 **Actions → Quick check** 查看虚拟机的架构。这个简短示例会在每次推送时触发。长期使用时，请把触发范围限制在管理端允许的分支。
+
+```yaml
+name: Quick check
+on: push
+
+jobs:
+  test:
+    runs-on: sparemill
+    steps:
+      - run: uname -m
+```
+
+</details>
+
 > [!NOTE]
 > **[余力 v0.16.2](https://github.com/rx1223/sparemill/releases/tag/v0.16.2)** 会在生成邀请前检查管理端地址，连接失败时提示原因。两个 Mac App 均可[直接从 GitHub 检查签名更新](#mac-软件自动更新)。
 >

@@ -4,6 +4,32 @@
 
 **Run GitHub Actions on the spare capacity of your team’s work computers.** Employees choose how much CPU and memory to share and when to pause. A self-hosted **Coordinator** assigns jobs from trusted private repositories to paired devices. Each **Runner** creates a fresh Ubuntu 24.04 VM per job and deletes it along with its disk afterward.
 
+## Mac quick start · 1:04
+
+[Download the apps](#downloads) · Already have an invitation? Skip to **0:28** to pair your Mac and set resource limits.
+
+https://github.com/user-attachments/assets/18a1c888-cc63-4db6-b53b-678cb2432e10
+
+**0:04** Connect GitHub and select a pool · **0:19** Invite a Mac · **0:44** Run a job · **0:52** Watch the job and cleanup
+
+<details>
+<summary>Copy the workflow from the video</summary>
+
+Save this as `.github/workflows/quick-check.yml` in a connected private repository. Push it to the default branch and open **Actions → Quick check**. The job prints the VM architecture. This short example triggers on every push. For ongoing use, filter the trigger to branches your Coordinator accepts.
+
+```yaml
+name: Quick check
+on: push
+
+jobs:
+  test:
+    runs-on: sparemill
+    steps:
+      - run: uname -m
+```
+
+</details>
+
 > [!NOTE]
 > **[SpareMill v0.16.2](https://github.com/rx1223/sparemill/releases/tag/v0.16.2)** checks the Coordinator address before creating an invitation, explains connection failures and lets both Mac apps [check GitHub for signed updates](#mac-app-updates).
 >
