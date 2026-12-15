@@ -8,18 +8,18 @@
 
 [Download the apps](#downloads) · [I have a team invitation](#share-a-computer) · [I manage CI](#set-up-the-coordinator)
 
-[![Watch SpareMill take a GitHub Actions job from a private repository to a temporary VM on a Mac](docs/videos/SpareMill-Quickstart-En.jpg)](docs/videos/SpareMill-Quickstart-En.mp4?raw=1)
+https://github.com/user-attachments/assets/eac35d60-69e8-41ba-b12e-077195580c44
 
-[Open the English video · MP4, 9.5 MB](docs/videos/SpareMill-Quickstart-En.mp4?raw=1)
+[Watch with chapters](https://rx1223.github.io/sparemill/watch/en/) · [Download MP4 · 9.5 MB](docs/videos/SpareMill-Quickstart-En.mp4?raw=1)
 
 | Start here | What you'll see |
 | --- | --- |
-| **0:04 · Administrator** | Connect GitHub, choose a repository and Runner Pool, then invite a Mac. |
-| **0:32 · Employee** | Paste the invitation, check the host and decide how much to share. |
-| **0:48 · First job** | Add `runs-on: sparemill`, watch the job finish and see the VM disappear. |
-| **1:02 · Troubleshooting** | Check free disk space and see how optional Smart Fallback routes the remaining work. |
+| **[0:04](https://rx1223.github.io/sparemill/watch/en/#t=4) · Administrator** | Connect GitHub, choose a repository and Runner Pool, then invite a Mac. |
+| **[0:32](https://rx1223.github.io/sparemill/watch/en/#t=32) · Employee** | Paste the invitation, check the host and decide how much to share. |
+| **[0:48](https://rx1223.github.io/sparemill/watch/en/#t=48) · First job** | Add `runs-on: sparemill`, watch the job finish and see the VM disappear. |
+| **[1:02](https://rx1223.github.io/sparemill/watch/en/#t=62) · Troubleshooting** | Check free disk space and see how optional Smart Fallback routes the remaining work. |
 
-The video previews this branch with sample data. GitHub approval and routing are illustrated. [Downloads](#downloads) are still **v0.19.0**. On that version, expand **Advanced** for existing App keys or tokens. The new capacity estimates, readiness counts and menu shortcuts are in the preview.
+The walkthrough uses sample data. The GitHub approval and job routing screens are illustrations.
 
 <details>
 <summary>Copy the workflow from the video</summary>
@@ -40,7 +40,7 @@ jobs:
 </details>
 
 > [!NOTE]
-> **[SpareMill v0.19.0](https://github.com/rx1223/sparemill/releases/tag/v0.19.0)** adds [Smart Fallback](#smart-fallback). Tests use a ready local runner when available and switch to GitHub-hosted Linux before dispatch if needed. Both Mac apps now [check for updates via GitHub Pages](#mac-app-updates).
+> **[SpareMill v0.20.0](https://github.com/rx1223/sparemill/releases/tag/v0.20.0)** shows why another VM can’t start and which devices can run a repository’s jobs. It also protects unsaved settings during automatic updates. [Smart Fallback](#smart-fallback) can now collect more ready devices for parallel jobs.
 >
 > [Manage repositories](#manage-multiple-repositories) · [Assign Runner Pools](#assign-runner-pools) · [Join multiple teams](#pause-change-teams-or-disconnect) · [GitHub-hosted fallback](#optional-github-hosted-fallback) · [Caches and job insights](#caches-and-job-insights)
 
@@ -48,11 +48,11 @@ jobs:
 
 | I want to… | macOS | Linux |
 | --- | --- | --- |
-| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-runner-linux-x64.tar.gz) |
-| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.19.0/sparemill-coordinator-linux-x64.tar.gz) |
+| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.20.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.20.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.20.0/sparemill-runner-linux-x64.tar.gz) |
+| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.20.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.20.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.20.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.19.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
+> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.20.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
 
 On macOS 14 or later, run the Runner installer or unzip Coordinator and move the app to Applications. Open **SpareMill Runner** or **SpareMill Coordinator** from Applications. When macOS uses Simplified Chinese, Finder shows **余力共享端** and **余力管理端**, respectively. Reopen either app from the menu bar.
 
@@ -75,7 +75,7 @@ Open **Software Updates → Check for Updates** in either app. You can check bef
 - **Update schedule.** Enabling checks runs one immediately. Later launches wait 15–120 seconds, then checks run about every 6–6½ hours. **Software Updates** shows the next check in local time. If the service limits requests, the app waits for the server’s deadline and adds a short random delay. Without a deadline it gradually increases the wait. Restarting preserves the wait. With automatic checks off, the app shows when you can check again and leaves the retry to you.
 - **v0.17.0 and earlier.** Once an update is ready, let active jobs finish. Quit from the menu bar and reopen the app from Applications once to complete the upgrade. Closing the window leaves the app running. On reopening, the app waits for the old background service to become idle before switching versions. If you were sharing before the upgrade, choose **Start Sharing** to resume.
 - **Smart updates from v0.18.0 onward.** After a manual or automatic check verifies an update, an idle app restarts automatically. A busy Runner stops accepting new jobs on this computer. Coordinator stops assigning new jobs across all its repositories. Each app waits for its active jobs and VM cleanup to finish before restarting.
-- **In the Mac preview**, an unsaved resource or repository draft also delays automatic restart, even if the window is closed. Save or revert your changes to resume the idle check.
+- **From v0.20.0**, an unsaved resource or repository draft also delays automatic restart, even if the window is closed. Save or revert your changes to resume the idle check.
 - **Postpone a restart.** In **Software Updates**, choose **Postpone Restart** to allow new jobs again. When convenient, choose **Restart When Idle**. This affects only the current update. If you quit manually, the staged update can install on exit. Reopen the app yourself.
 - **After a successful automatic restart**, sharing resumes if it was on. Paused devices stay paused, and timers keep their original deadlines. Pairings, resource limits and repository settings are preserved.
 
@@ -87,11 +87,11 @@ Confirm **Installed version** in **Software Updates**. Update Multipass separate
 2. **Join your team.** Connect to the company network or VPN. Paste the entire invitation from your administrator and check the displayed host. Choose **Pair and start sharing** to take jobs, or **Pair only** to start later.
 3. **Pause whenever you need the computer.** In the Mac app choose **Pause sharing** and select a duration. In the browser panel choose **Pause new jobs**. A running job finishes and its VM is removed. Closing the panel leaves Runner sharing in the background. Quitting Runner interrupts current work. A timed pause survives a restart. A manual pause lasts until you resume.
 
-**On the preview Mac app**, choose **Paste invitation** in **Team Connections**. If your team is offline after you reconnect to the VPN, click **Check connections**. To adjust what you keep for yourself, open **Resources & Schedule** and select **Save changes**. You can switch pages without losing the draft. For a short break, choose **Pause for 15 minutes** from the menu bar.
+**On Mac**, choose **Paste invitation** in **Team Connections**. If your team is offline after you reconnect to the VPN, click **Check connections**. To adjust what you keep for yourself, open **Resources & Schedule** and select **Save changes**. You can switch pages without losing the draft. For a short break, choose **Pause for 15 minutes** from the menu bar.
 
 ### Why can't another VM start?
 
-Check **Overview → Local capacity** in the Mac preview. **Additional VMs** estimates how many more 2 vCPU, 3 GiB jobs could fit under the saved limits. Actual requests vary. Power, idle time and sharing hours also affect when Runner accepts work.
+Check **Overview → Local capacity** on Mac. **Additional VMs** estimates how many more 2 vCPU, 3 GiB jobs could fit under the saved limits. Actual requests vary. Power, idle time and sharing hours also affect when Runner accepts work.
 
 | VMs already on this Mac, including setup and cleanup | 0 | 1 | 2 | 3 |
 | --- | ---: | ---: | ---: | ---: |
@@ -161,7 +161,7 @@ If you received an address and a code separately, enter the address under **Conn
 3. **Invite your team.** On Mac, choose **Devices & Invitations → Invite Devices…**. In the browser panel, open **Invite employee devices**. Enter the HTTPS address of the device API on your company network or VPN. If your team uses Tailscale, you can detect an existing Serve address or set up Serve here. Enter a count (1–50) or one recipient per line. Send each person their own invitation privately. Each invitation works once and expires after ten minutes. Pending invitations keep their original expiry after a restart. You can reissue or revoke them individually and revoke paired devices independently.
 4. **Allow devices to accept work.** [Assign a Runner Pool](#assign-runner-pools). Newly connected repositories default to **No devices**. Existing repositories retain access to **All devices** on upgrade.
 
-**Check readiness in the Mac preview.** Select the repository, then open **Overview → Ready for job defaults**. This counts devices in the assigned pool that can accept the default job size. One device may run several VMs. If the count is zero, check the reason under the count and open **Devices & Invitations**. Use **Jobs** to search by workflow, device, job ID or outcome. Save repository changes with **Verify and Save** before switching.
+**Check readiness on Mac.** Select the repository, then open **Overview → Ready for job defaults**. This counts devices in the assigned pool that can accept the default job size. One device may run several VMs. If the count is zero, check the reason under the count and open **Devices & Invitations**. Use **Jobs** to search by workflow, device, job ID or outcome. Save repository changes with **Verify and Save** before switching.
 
 <details>
 <summary>Set up a network route or test both apps on one computer</summary>
@@ -289,6 +289,7 @@ runs-on: ${{ github.run_attempt == '1' && fromJSON(needs.route.outputs.runners |
 ```
 
 - Use one route per job or parallel matrix. Set a distinct `key` for each route (1–16 lowercase letters or digits). Set `slots` to the matrix size (1–16) and tune `wait-seconds` (15–300).
+- **Already using Smart Fallback?** Update the pinned `route.yml` reference to the revision above to get the readiness window and retries for brief GitHub read failures. Updating the apps leaves existing workflows unchanged.
 - After the first runner is ready, the route waits up to 10 seconds for more runners within the original `wait-seconds` limit. A single job starts immediately, as does a matrix with all slots ready. Each ready runner takes one shard. GitHub hosts the rest.
 - If your workflow or Coordinator still shows an older `route.yml@` revision, copy the `uses` line above to enable this window and up to two retries for temporary GitHub read errors. Manual reruns use GitHub to avoid reusing expired labels.
 - The decision happens **before** GitHub queues the test. A late VM cannot start a second copy. A runner lost after handoff cannot be replaced by this route. Avoid approval gates, concurrency delays or `max-parallel` limits after routing because idle runners expire.
@@ -512,7 +513,7 @@ go build -o dist/sparemill-runner ./cmd/runner
 
 On macOS, run [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) to check invitation handling, settings conflicts, repository switching and restart decisions. The checks use sample data and leave installed apps alone.
 
-Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.19.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.19.0).
+Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.20.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.20.0).
 
 Both binaries support `--version`, `--no-browser` and `--data-dir`. Use `--no-browser` to start the service without opening a panel. For a headless Coordinator, forward its local management port 8786 over SSH and open the local session URL printed by the app in the administrator's browser. Keep that URL private. State is stored in `~/Library/Application Support/Local CI/` on macOS and `$XDG_CONFIG_HOME/Local CI/` on Linux (default `~/.config/Local CI/`). Only the current account can read and write configuration files. Each device stores its own credential and the administrator's GitHub token stays on Coordinator. Use company-managed accounts and encrypted disks for a production pilot.
 
