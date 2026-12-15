@@ -58,7 +58,7 @@ Use only for jobs approved to run on both the default VM and paid GitHub-hosted 
 
 Verify `smart_fallback` in `status --json`. Merge `smart_fallback_yaml` or `smart_fallback_matrix_yaml` into the approved workflow. Set `slots` to the parallel matrix size (1–16). Keep existing restrictions, steps and dependencies. Route after the same prerequisites as the job, without any subsequent approval or concurrency delay. Use a distinct route and `key` per consumer. Leave trusted branches off unless explicitly approved. Use `allow-pr: false` for immediate hosted PRs.
 
-Check the routing log and verify each shard started once. After handoff, never start a second copy of a queued job. To return to local-only execution, remove the route and its dependency and restore `runs-on: sparemill` before disabling Smart Fallback.
+Update the pinned workflow and the consumer’s `runs-on` together. Keep the attempt check so a rerun without a fresh route uses GitHub. Check the routing log and verify each shard started once per attempt. After handoff, never start a second copy of a queued job. To return to local-only execution, remove the route and its dependency and restore `runs-on: sparemill` before disabling Smart Fallback.
 
 ## Route future jobs to GitHub-hosted runners
 

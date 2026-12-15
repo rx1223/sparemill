@@ -21,7 +21,7 @@ const (
 )
 
 var (
-	routeName       = regexp.MustCompile(`(^| / )sparemill-route-v1-[a-z0-9]{1,16}-([1-9][0-9]?)-([1-9][0-9]{1,2})$`)
+	routeName       = regexp.MustCompile(`(^| / )sparemill-route-v([12])-[a-z0-9]{1,16}-([1-9][0-9]?)-([1-9][0-9]{1,2})$`)
 	smartJITLabel   = regexp.MustCompile(`^sparemill-jit-[1-9][0-9]*-[1-9][0-9]*-[1-9][0-9]*-[0-9a-f]{16}$`)
 	errStatusAccess = errors.New("无法发布智能兜底就绪信号。请检查网络和 GitHub App 的提交状态读写权限。")
 )
@@ -78,24 +78,46 @@ func (c *Coordinator) canReserveSmart(r *smartRoute) bool {
 }
 
 func (c *Coordinator) matchSmartRoute(r workflowRun, j githubWorkflowJob, arch string) *smartRoute {
-	if !c.settings.SmartFallback || arch == "" || !ValidArchPolicy(arch) || r.ID <= 0 || j.ID <= 0 || j.RunID != r.ID || j.Attempt != 1 ||
+	if !c.settings.SmartFallback || arch == "" || !ValidArchPolicy(arch) || r.ID <= 0 || j.ID <= 0 || j.RunID != r.ID || j.Attempt < 1 ||
 		j.Status != "in_progress" || j.Conclusion != "" || len(j.Labels) != 1 || j.Labels[0] != "ubuntu-latest" || j.StartedAt.IsZero() ||
-		!validHead(r.HeadBranch) || !commitSHA.MatchString(r.HeadSHA) || !validLogin.MatchString(r.Actor.Login) || r.Actor.Type != "User" || r.Actor.ID <= 0 ||
+		!validHead(r.HeadBranch) || !commitSHA.MatchString(r.HeadSHA) || !r.Actor.validUser() ||
 		r.Repository.ID <= 0 || r.Repository.ID != r.HeadRepository.ID || !strings.EqualFold(r.Repository.FullName, c.settings.Repository) {
 		return nil
 	}
+	// Older v1 callers force reruns to hosted. Only a fresh v2 routing
+	// job opts a later attempt into local preparation.
+	version := "1"
+	if j.Attempt > 1 {
+		if !r.TriggeringActor.validUser() {
+			return nil
+		}
+		version = "2"
+	}
 	m := routeName.FindStringSubmatch(j.Name)
-	if m == nil {
+	if m == nil || m[2] != version {
 		return nil
 	}
-	slots, _ := strconv.Atoi(m[2])
-	seconds, _ := strconv.Atoi(m[3])
+	slots, _ := strconv.Atoi(m[3])
+	seconds, _ := strconv.Atoi(m[4])
 	now := c.clock()
 	deadline := j.StartedAt.Add(time.Duration(seconds) * time.Second)
 	if slots > maxSmartGrants || seconds < 15 || seconds > 300 || now.Before(j.StartedAt) || !now.Before(deadline) {
 		return nil
 	}
 	return &smartRoute{run: r, job: j, slots: slots, Deadline: deadline}
+}
+
+// A rerun needs both the original event's trust and a verified writer
+// requesting the rerun. Share the lookup when they are the same person.
+func (c *Coordinator) trustSmartRoute(ctx context.Context, route *smartRoute, checks *trustChecks) bool {
+	if reason, err := c.verifyTrust(ctx, route.run, checks); err != nil || reason != "" {
+		return false
+	}
+	if route.job.Attempt == 1 {
+		return true
+	}
+	reason, err := c.verifyWriter(ctx, route.run.TriggeringActor, checks)
+	return err == nil && reason == ""
 }
 
 // Called only after policyReason has passed. The hosted routing job is not
@@ -106,7 +128,7 @@ func (c *Coordinator) addSmartRoutes(ctx context.Context, r workflowRun, jobs []
 		if route == nil || d.queued[route.key()] != nil {
 			continue
 		}
-		if reason, err := c.verifyTrust(ctx, r, &d.trust); err != nil || reason != "" {
+		if !c.trustSmartRoute(ctx, route, &d.trust) {
 			return
 		}
 		d.queued[route.key()] = &poolDemand{key: route.key(), smart: route, arch: arch, cpus: c.settings.CPUs, memoryMiB: c.settings.MemoryMiB, count: route.slots, oldest: j.StartedAt}
@@ -123,6 +145,7 @@ func (c *Coordinator) recheckRoute(ctx context.Context, route *smartRoute, branc
 	if c.api.request(ctx, "GET", fmt.Sprintf("/actions/runs/%d", route.run.ID), nil, &live) != nil ||
 		live.Status != "in_progress" || live.Attempt != route.job.Attempt || live.ID != route.run.ID ||
 		live.HeadSHA != route.run.HeadSHA || live.Actor != route.run.Actor || live.Event != route.run.Event || live.HeadBranch != route.run.HeadBranch ||
+		(live.Attempt > 1 && live.TriggeringActor != route.run.TriggeringActor) ||
 		c.policyReason(live.workflowRun, branch) != "" {
 		return false
 	}
@@ -134,8 +157,7 @@ func (c *Coordinator) recheckRoute(ctx context.Context, route *smartRoute, branc
 	if check == nil || check.key() != route.key() || check.job.Name != route.job.Name || !check.Deadline.Equal(route.Deadline) {
 		return false
 	}
-	reason, err := c.verifyTrust(ctx, live.workflowRun, &trustChecks{})
-	return err == nil && reason == "" && c.CheckSmartFallback(ctx) == nil && ctx.Err() == nil && c.clock().Before(route.Deadline)
+	return c.trustSmartRoute(ctx, check, &trustChecks{}) && c.CheckSmartFallback(ctx) == nil && ctx.Err() == nil && c.clock().Before(route.Deadline)
 }
 
 // Keep the normal CI token and both optional permissions isolated. The App

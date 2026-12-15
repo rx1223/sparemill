@@ -275,23 +275,23 @@ jobs:
     permissions:
       actions: read
       statuses: read
-    uses: rx1223/sparemill/.github/workflows/route.yml@3e992a844282325c169f02f9a2f51e1646a442b5
+    uses: rx1223/sparemill/.github/workflows/route.yml@5e0889f64e1aeab15ca0c387706ca11bb6e3c8dc
   test:
     needs: route
-    runs-on: ${{ github.run_attempt == '1' && needs.route.outputs.runner || 'ubuntu-latest' }}
+    runs-on: ${{ needs.route.result == 'success' && needs.route.outputs.attempt == github.run_attempt && needs.route.outputs.runner || 'ubuntu-latest' }}
     # Keep the existing steps here.
 ```
 
 For **eight parallel shards**, add `with: { slots: 8 }` to `route`, retain the matrix and use this line for the test job.
 
 ```yaml
-runs-on: ${{ github.run_attempt == '1' && fromJSON(needs.route.outputs.runners || '[]')[strategy.job-index] || 'ubuntu-latest' }}
+runs-on: ${{ needs.route.result == 'success' && needs.route.outputs.attempt == github.run_attempt && fromJSON(needs.route.outputs.runners || '[]')[strategy.job-index] || 'ubuntu-latest' }}
 ```
 
 - Use one route per job or parallel matrix. Set a distinct `key` for each route (1–16 lowercase letters or digits). Set `slots` to the matrix size (1–16) and tune `wait-seconds` (15–300).
-- **Already using Smart Fallback?** Update the pinned `route.yml` reference to the revision above to get the readiness window and retries for brief GitHub read failures. Updating the apps leaves existing workflows unchanged.
-- After the first runner is ready, the route waits up to 10 seconds for more runners within the original `wait-seconds` limit. A single job starts immediately, as does a matrix with all slots ready. Each ready runner takes one shard. GitHub hosts the rest.
-- If your workflow or Coordinator still shows an older `route.yml@` revision, copy the `uses` line above to enable this window and up to two retries for temporary GitHub read errors. Manual reruns use GitHub to avoid reusing expired labels.
+- **Upgrading an existing workflow?** Replace both `uses` and `runs-on` as shown above. Remove any `hosted-only` rule based on `github.run_attempt` if you want new local runners on a full rerun. Keep intentional hosted-only policies. Updating the apps leaves workflows unchanged.
+- After the first runner is ready, the route waits up to 10 seconds for more runners within the original `wait-seconds` limit. A single job starts immediately, as does a matrix with all slots ready. Each ready runner takes one shard. GitHub hosts the rest. Before the first runner is confirmed, the route retries temporary GitHub read failures up to twice.
+- **Re-run all jobs** requests fresh runners with new one-time labels. Coordinator checks write access for both the original actor and the person starting the rerun. Coordinator v0.20.0 and earlier can still serve the first attempt. On a full rerun they leave the new request unanswered, so GitHub takes over after the wait. Rerunning only a shard without its route uses `ubuntu-latest` immediately.
 - The decision happens **before** GitHub queues the test. A late VM cannot start a second copy. A runner lost after handoff cannot be replaced by this route. Avoid approval gates, concurrency delays or `max-parallel` limits after routing because idle runners expire.
 - To return to local-only CI, remove `route` and its dependency, then restore `runs-on: sparemill`. Disabling only the Coordinator switch leaves routed workflows using GitHub.
 

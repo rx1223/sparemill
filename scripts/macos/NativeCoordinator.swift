@@ -469,8 +469,8 @@ private struct WorkflowOptions: View {
                 Text(model.t("Merge route into jobs. Keep your existing job name, steps, dependencies, PR restrictions and branch filters. The default wait is 120 seconds.",
                              "将 route 合并到 jobs 中，保留现有任务名称、步骤、依赖、PR 限制和分支筛选条件。默认等待 120 秒。"))
                     .font(.callout).foregroundStyle(.secondary)
-                Text(model.t("Give each job or fully parallel matrix its own route. For multiple routes, set a unique key for each. Add the job’s existing dependencies to route too. Avoid delayed approvals and max-parallel. Reruns use GitHub.",
-                             "每个任务或完全并行的矩阵单独使用一个路由。多个路由应分别设置不同的 key。请给路由也加上原任务的依赖，避免等待审批或设置 max-parallel。重跑将使用 GitHub 托管。"))
+                Text(model.t("Give each job or fully parallel matrix its own route. For multiple routes, set a unique key for each. Add the job’s existing dependencies to route too. Avoid delayed approvals and max-parallel. A full rerun requests fresh runners. Rerunning a shard without its route uses GitHub-hosted Linux.",
+                             "每个任务或完全并行的矩阵单独使用一个路由。多个路由应分别设置不同的 key。请给路由也加上原任务的依赖，避免等待审批或设置 max-parallel。完整重跑会重新申请设备。单独重跑分片时，若路由未重跑，该分片会交给 GitHub 托管。"))
                     .font(.callout).foregroundStyle(.secondary)
                 if matrixExample {
                     Text(model.t("Set slots to the number of shards (1–16). After the first runner is ready, the route allows up to 10 seconds for others within the same time limit.",

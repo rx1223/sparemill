@@ -299,7 +299,7 @@
   <p id="smart-cost" class="notice">每次路由都在 <code>ubuntu-latest</code> 上执行。如果管理端离线、PR 不符合接单条件或本地 Runner 未能按时就绪，测试也会在 GitHub 上运行。两者都可能消耗付费分钟。</p>
   <details {{if .SmartFallback}}open{{end}}><summary>在工作流中添加路由</summary>
     <p>将示例合并到工作流的 <code>jobs</code> 中，保留现有任务名称、步骤、依赖、PR 限制和分支筛选条件。只有依赖 <code>route</code> 并使用其输出的任务才会自动切换，默认等待 120 秒。</p>
-    <p>每个任务或完全并行的矩阵单独使用一个路由。多个路由应分别设置不同的 key。请给路由也加上原任务的依赖，避免等待审批或设置 max-parallel。重跑将使用 GitHub 托管。</p>
+    <p>每个任务或完全并行的矩阵单独使用一个路由。多个路由应分别设置不同的 key。请给路由也加上原任务的依赖，避免等待审批或设置 max-parallel。完整重跑会重新申请设备。单独重跑分片时，若路由未重跑，该分片会交给 GitHub 托管。</p>
     <label for="smart-yaml">单个任务</label>
     <textarea id="smart-yaml" readonly rows="9" spellcheck="false">{{.SmartExample}}</textarea>
     {{template "copy-yaml" "smart-yaml"}}

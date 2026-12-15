@@ -29,8 +29,8 @@ func TestSmartFallbackPerRepository(t *testing.T) {
 			if status[key] != snippet || !strings.Contains(page, snippet) ||
 				!regexp.MustCompile(`uses: rx1223/sparemill/\.github/workflows/route\.yml@[a-f0-9]{40}\n`).MatchString(snippet) ||
 				!strings.Contains(snippet, "actions: read\n      statuses: read") ||
-				!strings.Contains(snippet, "runs-on: ${{ github.run_attempt == '1' && ") || !strings.Contains(snippet, "|| 'ubuntu-latest' }}") ||
-				strings.Contains(snippet, "SPAREMILL_HOSTED") {
+				!strings.Contains(snippet, "runs-on: ${{ needs.route.result == 'success' && needs.route.outputs.attempt == github.run_attempt && ") || !strings.Contains(snippet, "|| 'ubuntu-latest' }}") ||
+				strings.Contains(snippet, "SPAREMILL_HOSTED") || strings.Contains(snippet, "hosted-only:") {
 				t.Errorf("workflow fragment %s missing or altered", key)
 			}
 		}

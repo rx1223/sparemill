@@ -17,6 +17,11 @@ type runActor struct {
 	ID          int64
 	Login, Type string
 }
+
+func (a runActor) validUser() bool {
+	return a.Type == "User" && a.ID > 0 && validLogin.MatchString(a.Login)
+}
+
 type runRef struct {
 	Ref, SHA string
 	Repo     runRepository
@@ -26,15 +31,16 @@ type runPullRequest struct {
 	Head, Base runRef
 }
 type workflowRun struct {
-	ID             int64
-	WorkflowID     int64 `json:"workflow_id"`
-	Name, Event    string
-	HeadBranch     string        `json:"head_branch"`
-	HeadSHA        string        `json:"head_sha"`
-	HeadRepository runRepository `json:"head_repository"`
-	Repository     runRepository
-	Actor          runActor
-	PullRequests   []runPullRequest `json:"pull_requests"`
+	ID              int64
+	WorkflowID      int64 `json:"workflow_id"`
+	Name, Event     string
+	HeadBranch      string        `json:"head_branch"`
+	HeadSHA         string        `json:"head_sha"`
+	HeadRepository  runRepository `json:"head_repository"`
+	Repository      runRepository
+	Actor           runActor
+	TriggeringActor runActor         `json:"triggering_actor"`
+	PullRequests    []runPullRequest `json:"pull_requests"`
 }
 
 func (r workflowRun) requiresTrust(branch string) bool {
@@ -69,7 +75,7 @@ func (c *Coordinator) policyReason(r workflowRun, branch string) string {
 		!validHead(r.HeadBranch) || !commitSHA.MatchString(r.HeadSHA) {
 		return "无法核实同仓分支和提交。"
 	}
-	if r.Actor.Type != "User" || r.Actor.ID <= 0 || !validLogin.MatchString(r.Actor.Login) {
+	if !r.Actor.validUser() {
 		return "仅允许由具备写权限的个人账号发起的任务。"
 	}
 	if r.Event == "pull_request" {
@@ -109,34 +115,43 @@ type trustChecks struct {
 
 const missingBranchAccess = "无法读取分支提交，请确认具有 Contents 读取权限。"
 
-// verifyTrust checks eligible non-default runs and all smart routes. For
-// PRs, Actions already supplies the head and base repo IDs, refs and head SHA.
-// Push and dispatch event metadata can also describe a tag. Require a live
-// branch at the exact commit before giving those events capacity.
-func (c *Coordinator) verifyTrust(ctx context.Context, r workflowRun, checks *trustChecks) (string, error) {
+func (c *Coordinator) verifyWriter(ctx context.Context, actor runActor, checks *trustChecks) (string, error) {
 	if checks.writers == nil {
 		checks.writers = make(map[runActor]bool)
-		checks.heads = make(map[string]string)
 	}
-	ok, seen := checks.writers[r.Actor]
+	ok, seen := checks.writers[actor]
 	if !seen {
 		var access struct {
 			Permission string
 			User       runActor
 		}
-		err := c.api.request(ctx, "GET", "/collaborators/"+url.PathEscape(r.Actor.Login)+"/permission", nil, &access)
+		err := c.api.request(ctx, "GET", "/collaborators/"+url.PathEscape(actor.Login)+"/permission", nil, &access)
 		if err != nil && !errors.Is(err, apiStatus(404)) {
 			return "无法核验触发账号的仓库写权限。", err
 		}
-		ok = err == nil && access.User.ID == r.Actor.ID && strings.EqualFold(access.User.Login, r.Actor.Login) &&
+		ok = err == nil && access.User.ID == actor.ID && strings.EqualFold(access.User.Login, actor.Login) &&
 			(access.Permission == "admin" || access.Permission == "write")
-		checks.writers[r.Actor] = ok
+		checks.writers[actor] = ok
 	}
 	if !ok {
 		return "触发账号没有已核实的仓库写权限。", nil
 	}
+	return "", nil
+}
+
+// verifyTrust checks eligible non-default runs and all smart routes. For
+// PRs, Actions already supplies the head and base repo IDs, refs and head SHA.
+// Push and dispatch event metadata can also describe a tag. Require a live
+// branch at the exact commit before giving those events capacity.
+func (c *Coordinator) verifyTrust(ctx context.Context, r workflowRun, checks *trustChecks) (string, error) {
+	if reason, err := c.verifyWriter(ctx, r.Actor, checks); err != nil || reason != "" {
+		return reason, err
+	}
 	if r.Event == "pull_request" {
 		return "", nil
+	}
+	if checks.heads == nil {
+		checks.heads = make(map[string]string)
 	}
 	sha, seen := checks.heads[r.HeadBranch]
 	if !seen {

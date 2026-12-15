@@ -56,7 +56,7 @@ description: 用余力管理端（SpareMill Coordinator）管理 GitHub 连接�
 
 用 `status --json` 核对 `smart_fallback`。将 `smart_fallback_yaml` 或 `smart_fallback_matrix_yaml` 合并到已获准修改的工作流中，`slots` 应等于并行分片数（1–16）。保留原有限制、步骤和依赖，路由要等相同的前置依赖完成，之后不能再等待审批或并发额度。每个任务或并行矩阵各用独立路由和 `key`。不主动扩大可信分支范围。要让 PR 直接使用托管 Runner，设置 `allow-pr: false`。
 
-查看路由日志，确认每个分片只启动一次。交接后不要另启一份排队中的任务。恢复纯本地运行时，先移除路由和对应依赖，改回 `runs-on: sparemill`，再关闭智能兜底。
+同步更新路由版本和下游任务的 `runs-on`，保留轮次检查，避免单独重跑分片时复用旧标签。查看路由日志，确认每轮中每个分片只启动一次。交接后不要另启一份排队中的任务。恢复纯本地运行时，先移除路由和对应依赖，改回 `runs-on: sparemill`，再关闭智能兜底。
 
 ## 为后续任务启用 GitHub 托管兜底
 

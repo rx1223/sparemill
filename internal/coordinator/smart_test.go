@@ -24,7 +24,10 @@ type smartTest struct {
 	labels, signals                          []string
 	online, badLabel, lateProbe, failSignal  bool
 	denyAfterScan, missingBusy, forbidSignal bool
-	permissionReads                          int
+	permissionReads, triggerReads            int
+	denyTriggerAfterScan                     bool
+	changeLiveRun                            func(*retryRun)
+	changeLiveJob                            func(*githubWorkflowJob)
 }
 
 func setupSmart(t *testing.T) *smartTest {
@@ -50,9 +53,24 @@ func (s *smartTest) handle(req *http.Request) (*http.Response, error) {
 	case "/actions/runs/82/jobs":
 		return queueReply(200, map[string]any{"jobs": []githubWorkflowJob{s.job}}), nil
 	case "/actions/runs/82":
-		return queueReply(200, retryRun{workflowRun: s.run, Status: "in_progress", Attempt: 1}), nil
-	case "/actions/jobs/91":
-		return queueReply(200, s.job), nil
+		live := retryRun{workflowRun: s.run, Status: "in_progress", Attempt: s.job.Attempt}
+		if s.changeLiveRun != nil {
+			s.changeLiveRun(&live)
+		}
+		return queueReply(200, live), nil
+	case fmt.Sprintf("/actions/jobs/%d", s.job.ID):
+		job := s.job
+		if s.changeLiveJob != nil {
+			s.changeLiveJob(&job)
+		}
+		return queueReply(200, job), nil
+	case "/collaborators/other/permission":
+		s.triggerReads++
+		permission := "write"
+		if s.denyTriggerAfterScan && s.triggerReads > 1 {
+			permission = "read"
+		}
+		return queueReply(200, map[string]any{"permission": permission, "user": s.run.TriggeringActor}), nil
 	case "/collaborators/demo/permission":
 		s.permissionReads++
 		permission := "write"
@@ -70,7 +88,8 @@ func (s *smartTest) handle(req *http.Request) (*http.Response, error) {
 		if err := json.NewDecoder(req.Body).Decode(&reg); err != nil {
 			return nil, err
 		}
-		if len(reg.Labels) != 1 || !regexp.MustCompile(`^sparemill-jit-82-1-91-[0-9a-f]{16}$`).MatchString(reg.Labels[0]) || slices.Contains(s.labels, reg.Labels[0]) {
+		want := regexp.MustCompile(fmt.Sprintf(`^sparemill-jit-82-%d-%d-[0-9a-f]{16}$`, s.job.Attempt, s.job.ID))
+		if len(reg.Labels) != 1 || !want.MatchString(reg.Labels[0]) || slices.Contains(s.labels, reg.Labels[0]) {
 			return nil, fmt.Errorf("invalid registration %v", reg)
 		}
 		s.labels = append(s.labels, reg.Labels[0])
@@ -102,7 +121,7 @@ func (s *smartTest) handle(req *http.Request) (*http.Response, error) {
 		if err := json.NewDecoder(req.Body).Decode(&signal); err != nil {
 			return nil, err
 		}
-		if req.Method != "POST" || signal.Context != "sparemill/route/82/1/91" || signal.State != "success" || (signal.Description != "preparing" && !slices.Contains(s.labels, signal.Description)) {
+		if req.Method != "POST" || signal.Context != fmt.Sprintf("sparemill/route/82/%d/%d", s.job.Attempt, s.job.ID) || signal.State != "success" || (signal.Description != "preparing" && !slices.Contains(s.labels, signal.Description)) {
 			return nil, fmt.Errorf("bad signal %v", signal)
 		}
 		s.signals = append(s.signals, signal.Description)
@@ -386,10 +405,78 @@ func TestSmartStatusWarningAndRecovery(t *testing.T) {
 	}
 }
 
-func TestSmartRerunsDoNotReserveUnusedVMs(t *testing.T) {
+func (s *smartTest) rerun() {
+	s.run.TriggeringActor = runActor{ID: 9, Login: "other", Type: "User"}
+	s.job.ID, s.job.Attempt = 92, 2
+	s.job.StartedAt = s.now
+	s.job.Name = "route / sparemill-route-v2-unit-1-120"
+}
+
+func TestSmartFullRerunUsesFreshGrantAndLabel(t *testing.T) {
 	s := setupSmart(t)
-	s.job.Attempt = 2
-	if s.c.matchSmartRoute(s.run, s.job, AutoArch) != nil {
-		t.Fatal("caller uses hosted for reruns")
+	ctx := context.Background()
+	s.job.Name = "route / sparemill-route-v1-unit-1-120"
+	s.online = true
+	first := s.claim("host", "arm64")
+	if first == nil {
+		t.Fatal("missing first lease")
+	}
+	s.c.pollSmart(ctx, 0)
+	if err := s.c.Finish(ctx, "host", first.ID); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.c.reap(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Retry before the first grant expires. The old grant stays consumed, but
+	// the new routing job gets its own budget, statuses and one-shot label.
+	s.now = s.now.Add(15 * time.Second)
+	s.rerun()
+	s.restart()
+	if l := s.claim("host", "x64"); l == nil || l.ID == first.ID || s.permissionReads != 4 || s.triggerReads != 2 {
+		t.Fatal("missing independent rerun or fresh permission checks")
+	}
+	s.c.pollSmart(ctx, 0)
+	s.restart()
+	if s.claim("other-host", "arm64") != nil || len(s.labels) != 2 ||
+		!slices.Equal(s.signals, []string{"preparing", s.labels[0], "preparing", s.labels[1]}) {
+		t.Fatal("reused, duplicated or missing rerun slots", s.signals)
+	}
+}
+
+func TestSmartRerunRefusesUntrustedOrStaleRoute(t *testing.T) {
+	for name, change := range map[string]func(*smartTest){
+		"legacy marker":         func(s *smartTest) { s.job.Name = "route / sparemill-route-v1-unit-1-120" },
+		"first attempt":         func(s *smartTest) { s.job.Attempt = 1 },
+		"no attempt":            func(s *smartTest) { s.job.Attempt = 0 },
+		"expired":               func(s *smartTest) { s.now = s.now.Add(121 * time.Second) },
+		"missing trigger":       func(s *smartTest) { s.run.TriggeringActor = runActor{} },
+		"bot":                   func(s *smartTest) { s.run.TriggeringActor.Type = "Bot" },
+		"original lost access":  func(s *smartTest) { s.denyAfterScan = true },
+		"trigger lost access":   func(s *smartTest) { s.denyTriggerAfterScan = true },
+		"trigger changed":       func(s *smartTest) { s.changeLiveRun = func(r *retryRun) { r.TriggeringActor = r.Actor } },
+		"old attempt":           func(s *smartTest) { s.changeLiveRun = func(r *retryRun) { r.Attempt++ } },
+		"wrong job":             func(s *smartTest) { s.changeLiveJob = func(j *githubWorkflowJob) { j.ID-- } },
+		"different job attempt": func(s *smartTest) { s.changeLiveJob = func(j *githubWorkflowJob) { j.Attempt++ } },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := setupSmart(t)
+			s.rerun()
+			change(s)
+			if s.claim("host", "arm64") != nil || len(s.labels) != 0 || s.c.Active() != 0 {
+				t.Fatal("invalid rerun created a local lease")
+			}
+		})
+	}
+}
+
+func TestSmartRerunSameActorRechecksOncePerPhase(t *testing.T) {
+	s := setupSmart(t)
+	s.rerun()
+	s.job.Attempt = 3
+	s.run.TriggeringActor = s.run.Actor
+	if s.claim("host", "arm64") == nil || s.permissionReads != 2 {
+		t.Fatal("expected exactly one permission lookup during scan and one at claim")
 	}
 }

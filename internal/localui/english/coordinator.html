@@ -299,7 +299,7 @@
   <p id="smart-cost" class="notice">Each routing job runs on <code>ubuntu-latest</code>. If Coordinator is offline, the PR is ineligible or a local runner is not ready in time, the test runs there too. Both jobs can use paid GitHub minutes.</p>
   <details {{if .SmartFallback}}open{{end}}><summary>Add routing to your workflow</summary>
     <p>Merge the example into <code>jobs</code>. Keep your existing job name, steps, dependencies, PR restrictions and branch filters. Only jobs that depend on <code>route</code> and use its output switch automatically. The default wait is 120 seconds.</p>
-    <p>Give each job or fully parallel matrix its own route. For multiple routes, set a unique key for each. Add the job’s existing dependencies to route too. Avoid delayed approvals and max-parallel. Reruns use GitHub.</p>
+    <p>Give each job or fully parallel matrix its own route. For multiple routes, set a unique key for each. Add the job’s existing dependencies to route too. Avoid delayed approvals and max-parallel. A full rerun requests fresh runners. Rerunning a shard without its route uses GitHub-hosted Linux.</p>
     <label for="smart-yaml">Single job</label>
     <textarea id="smart-yaml" readonly rows="9" spellcheck="false">{{.SmartExample}}</textarea>
     {{template "copy-yaml" "smart-yaml"}}
