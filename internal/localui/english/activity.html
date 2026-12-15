@@ -18,7 +18,7 @@
 {{if .PolicyWarning}}<p class="notice">{{tr .PolicyWarning}}</p>{{end}}
 {{if .Truncated}}<p class="notice">The query reached its limit. Only the jobs read so far are shown.</p>{{end}}
 {{range .Jobs}}<article><h3><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Name}}</a></h3>
-<p class="muted">{{.Workflow}}{{if .Branch}} · {{.Branch}}{{end}}{{if .Event}} · {{.Event}}{{end}} · job #{{.ID}} · Created {{.Created}}<br><code>{{.Labels}}</code>{{if .CPUs}} · {{if .Arch}}{{.Arch}} · {{end}}{{.CPUs}} vCPU · {{.MemoryMiB}} MiB{{end}}</p>
+<p class="muted">{{.Workflow}}{{if .Branch}} · {{.Branch}}{{end}}{{if .Event}} · {{.Event}}{{end}} · job #{{.ID}} · Created {{.Created}}<br><code>{{.Labels}}</code>{{if .CPUs}} · {{if eq .Arch "auto"}}ARM64 or x64 · {{else if .Arch}}{{.Arch}} · {{end}}{{.CPUs}} vCPU · {{.MemoryMiB}} MiB{{end}}</p>
 <p>{{tr .Reason}}</p>{{if .ActionURL}}<a href="{{.ActionURL}}">{{tr .ActionLabel}}</a>{{end}}</article>{{else}}{{if not .QueueError}}<p>No jobs in the current sample are waiting for this pool.</p>{{end}}{{end}}
 <small>This list shows jobs using the pool’s labels. The <a href="/#repo-setup">repository’s branch policy</a> controls which jobs can request a new VM. GitHub assigns the job once the runner is online.</small>
 </section>

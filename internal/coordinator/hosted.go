@@ -49,20 +49,22 @@ func (c *Coordinator) hostedTarget(devices []deviceapi.DeviceSnapshot) string {
 	c.claimMu.Lock()
 	arch := c.settings.DefaultArch
 	c.claimMu.Unlock()
-	if (arch != "arm64" && arch != "x64") || c.settings.CPUs > 2 || c.settings.MemoryMiB > 8192 {
+	if !ValidArchPolicy(arch) || c.settings.CPUs > 2 || c.settings.MemoryMiB > 8192 {
 		return "local"
 	}
 	for _, d := range devices {
 		if d.State != "available" || !d.CapacityKnown || d.CPUs < c.settings.CPUs || d.MemoryMiB < c.settings.MemoryMiB || (c.settings.Docker && !d.Docker) {
 			continue
 		}
-		if d.Arch == arch {
+		if MatchesArch(arch, d.Arch) {
 			return "local"
 		}
 	}
 	if arch == "arm64" {
 		return "arm64"
 	}
+	// Auto accepts either native architecture. Use the standard GitHub x64
+	// target only when the repository opted in and neither is available.
 	return "x64"
 }
 

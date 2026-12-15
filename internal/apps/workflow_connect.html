@@ -21,8 +21,8 @@
 {{if .Problem}}<p>{{.Problem}}</p><a href="{{$edit}}" target="_blank" rel="noreferrer">在 GitHub 审阅工作流配置</a>
 {{else}}<p>第 {{.Line}} 行当前配置</p><pre>{{.Before}}</pre>
 {{$job:=.}}
-<p>{{if .PinnedArch}}原工作流选择或检查了 {{.PinnedArch}}，建议保留该架构。{{else}}建议使用仓库默认架构{{if .Suggested.Arch}}（{{.Suggested.Arch}}）{{end}}。{{end}}
-{{if .Suggested.Arch}}{{if .Suggested.Ready}}有在线设备可接单。{{else}}当前没有满足资源要求的可用设备。{{end}}{{if and .SourceArch (ne .SourceArch .Suggested.Arch)}}原运行环境是 {{.SourceArch}}，请确认原生依赖和构建产物支持 {{.Suggested.Arch}}。{{end}}{{else}}默认架构待确定，请在 <a href="/#repo-setup">仓库设置</a> 查看。{{end}}</p>
+<p>{{if .PinnedArch}}原工作流选择或检查了 {{.PinnedArch}}，建议保留该架构。{{else if eq .Suggested.Arch "auto"}}自动选择架构时可能使用 ARM64 或 x64，请确认原生依赖和构建产物支持这两种架构。{{else}}建议使用仓库默认架构{{if .Suggested.Arch}}（{{.Suggested.Arch}}）{{end}}。{{end}}
+{{if .Suggested.Arch}}{{if .Suggested.Ready}}有在线设备可接单。{{else}}当前没有满足资源要求的可用设备。{{end}}{{if and .SourceArch (ne .Suggested.Arch "auto") (ne .SourceArch .Suggested.Arch)}}原运行环境是 {{.SourceArch}}，请确认原生依赖和构建产物支持 {{.Suggested.Arch}}。{{end}}{{else}}默认架构待确定，请在 <a href="/#repo-setup">仓库设置</a> 查看。{{end}}</p>
 <pre>{{.Replacement .Suggested.Label}}</pre><button type="button" data-copy-line>复制建议行</button><span role="status"></span>
 {{if .Options}}<details><summary>任务需要指定架构</summary>
 {{range .Options}}<p><strong>{{.Arch}}</strong> · {{if .Ready}}有在线设备可接单{{else}}当前没有满足资源要求的可用设备{{end}}</p>

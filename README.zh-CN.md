@@ -221,7 +221,7 @@ Mac 一体包内含 Multipass 1.17.2，组件可离线安装。检测到现有�
 runs-on: ${{ vars.SPAREMILL_HOSTED == 'arm64' && 'ubuntu-24.04-arm' || vars.SPAREMILL_HOSTED == 'x64' && 'ubuntu-24.04' || 'sparemill' }}
 ```
 
-管理端每 15 秒检查一次设备池，连续两次找不到架构、资源和功能都匹配的空闲设备时，切到对应架构的 GitHub 托管 Ubuntu。容量恢复后，下次检查就切回本地。这个信号不会预留设备。GitHub [根据标签选择 Runner](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job)，仅新运行会使用新的去向。已排队或运行中的任务不会改派。如需改派排队中的任务，请先核对去向，取消原运行后重新触发一次。
+管理端每 15 秒检查一次设备池，连续两次找不到架构、资源和功能都匹配的空闲设备时，切到对应架构的 GitHub 托管 Ubuntu。开启「自动选择架构」后，只有两种架构都没有合适的本地设备时，才切到托管 x64。容量恢复后，下次检查就切回本地。这个信号不会预留设备。GitHub [根据标签选择 Runner](https://docs.github.com/en/actions/how-tos/write-workflows/choose-where-workflows-run/choose-the-runner-for-a-job)，仅新运行会使用新的去向。已排队或运行中的任务不会改派。如需改派排队中的任务，请先核对去向，取消原运行后重新触发一次。
 
 > [!WARNING]
 > GitHub 托管分钟可能收费。撤销权限前请先关闭兜底并保存。管理端异常退出或断网时，GitHub 会保留上次同步的值。请先停用管理端，再到 GitHub「Settings → Secrets and variables → Actions → Variables」把 `SPAREMILL_HOSTED` 改为 `local`，也可以把工作流改回固定标签。恢复使用前核对上次同步去向。
@@ -238,7 +238,7 @@ CLI 提供 `cache --json` 与 `jobs --json`。在原有仓库和资源参数上�
 
 自动重试默认关闭。在 Mac 上打开「仓库」，切换到目标仓库，勾选「设备中途掉线时在其他设备重新运行一次」，再点「验证并保存」。浏览器面板的重试开关位于「GitHub 仓库设置」。令牌需要 **Administration 读写** 和 **Actions 读写**。只用于接单的只读 Actions 令牌需先更新。也可以在原有的 `configure` 命令后加 `--auto-retry-runner-loss=true` 开启，或用 `--auto-retry-runner-loss=false` 关闭。省略此参数会保留已保存的设置。
 
-如果设备在 job 第一次运行时掉线，Coordinator 会核对设备上报和 GitHub 的任务结果。等 GitHub 确认原工作流已结束，且这个 job 的失败确实与失联有关时，Coordinator 会检查池中是否有架构和资源匹配的其他设备。有合适的设备可用后，任务会在全新 VM 中从第一步重跑一次。自确认设备中断起，管理端最多等待 24 小时，让原工作流结束并等到备用设备。超过这个时间后，管理员仍可手动重跑。代码或测试失败、主动取消和原因不明的中断都保留原结果。在「任务记录」或 `jobs --json` 可查看重试决定。请将 `sparemill`、`sparemill-*` 和 `local-ci-*` 标签专供余力设备使用，GitHub 可以把任务交给任何标签相符的 runner。
+如果设备在 job 第一次运行时掉线，Coordinator 会核对设备上报和 GitHub 的任务结果。等 GitHub 确认原工作流已结束，且这个 job 的失败确实与失联有关时，Coordinator 会检查池中是否有架构和资源匹配的其他设备。有合适的设备可用后，任务会在全新 VM 中从第一步重跑一次。开启「自动选择架构」后，未指定架构的任务可以换到另一种架构重跑。自确认设备中断起，管理端最多等待 24 小时，让原工作流结束并等到备用设备。超过这个时间后，管理员仍可手动重跑。代码或测试失败、主动取消和原因不明的中断都保留原结果。在「任务记录」或 `jobs --json` 可查看重试决定。请将 `sparemill`、`sparemill-*` 和 `local-ci-*` 标签专供余力设备使用，GitHub 可以把任务交给任何标签相符的 runner。
 
 开启前请确认工作流可以重复执行。例如，设备若在发布软件包后断电，重跑会再次执行发布步骤。GitHub 也会重跑依赖这个 job 的任务。[GitHub 单个 job 的重跑规则](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-job-from-a-workflow-run)
 
@@ -254,13 +254,19 @@ CLI 提供 `cache --json` 与 `jobs --json`。在原有仓库和资源参数上�
 runs-on: sparemill
 ```
 
-Coordinator 根据已接入的设备推荐并记住仓库默认架构。普通 job 会等待该架构的设备，包括其他架构有空闲设备的时候。管理员可以在仓库设置或 `status --json` 的 `default_arch` 中查看默认架构。在原有 `configure` 命令里加 `--default-arch arm64` 或 `--default-arch x64` 即可手动指定。
+### 选择哪些设备可以接单
+
+在 Coordinator 的「仓库 → 任务默认设置 → 架构」选择「自动选择架构」，再点「验证并保存」。开启后，仓库设备池里满足条件的 ARM64 或 x64 设备，哪台先来接单，哪台就能跑 `sparemill`。只指定规格的任务（如 `sparemill-4cpu-8gib`）也适用。明确指定架构的任务只等该架构的设备。
+
+请确认工具、Actions 和容器镜像兼容两种架构。缓存原生二进制文件时，建议在缓存键中加入 `${{ runner.arch }}`。已有仓库保留原设置。默认的推荐模式仍会选定并记住一种架构。
+
+使用 CLI 时，在原有 `configure` 命令中加 `--default-arch auto`、`--default-arch arm64` 或 `--default-arch x64`，再用 `status --json` 核对 `default_arch`。自动选择架构需要 v0.16.3 之后的 Coordinator。
 
 | 任务要求 | `runs-on` |
 | --- | --- |
 | 使用仓库默认配置 | `sparemill` |
 | 工具必须在 Intel/AMD 或 ARM64 上运行 | `sparemill-x64` 或 `sparemill-arm64` |
-| 默认架构，4 vCPU 和 8 GiB 内存 | `sparemill-4cpu-8gib` |
+| 沿用仓库架构设置，4 vCPU 和 8 GiB 内存 | `sparemill-4cpu-8gib` |
 | ARM64，4 vCPU 和 8 GiB 内存 | `sparemill-arm64-4cpu-8gib` |
 
 省略规格时，VM 使用仓库设置中的 CPU 和内存。一台设备扣除员工预留后，必须同时满足任务的 CPU 和内存要求，资源不足时任务继续排队。已有的 `local-ci-arm64` 和 `local-ci-x64` 仍分别对应原设备池。默认仅同仓默认分支上的 `push` 和 `workflow_dispatch` 可以请求新 VM。
@@ -282,7 +288,7 @@ Coordinator 根据已接入的设备推荐并记住仓库默认架构。普通 j
 <details>
 <summary>排队诊断和任务记录</summary>
 
-**看排队原因。** 配置仓库后打开 Coordinator。面板自动读取 GitHub 的排队任务，每项显示工作流、job 名称、链接、请求标签、创建时间和影响本池接单的条件。例如 x64 的构建需要 4096 MiB，而唯一开启共享的 x64 设备当前只能提供 2048 MiB，面板会列出这个差额。采样时间和设备最后上报时间同时可见。设备超过 45 秒未上报即标为状态未知。Coordinator 大约每 45 秒从 GitHub 采样一次。来源分支和触发事件决定哪些任务能让本池新建 VM。已有同架构租约正在准备时，具体分给哪个 job 仍由 GitHub 确认。
+**看排队原因。** 配置仓库后打开 Coordinator。面板自动读取 GitHub 的排队任务，每项显示工作流、job 名称、链接、请求标签、创建时间和影响本池接单的条件。例如 x64 的构建需要 4096 MiB，而唯一开启共享的 x64 设备当前只能提供 2048 MiB，面板会列出这个差额。采样时间和设备最后上报时间同时可见。设备超过 45 秒未上报即标为状态未知。Coordinator 大约每 45 秒从 GitHub 采样一次。来源分支和触发事件决定哪些任务能让本池新建 VM。已有设备在准备匹配的 Runner 时，具体分给哪个 job 仍由 GitHub 确认。
 
 打开 **任务记录** 可以查看本池实际执行的普通 job，并导出 CSV。每条记录用 GitHub 的 runner 身份核对设备，列出 job 链接、架构、结果、创建至开始时长、VM 准备时长、执行时长和 VM 删除回执。创建至开始可能包含依赖或审批等待，VM 准备是接单至准备启动 runner 的间隔。时间戳缺失的字段留空，尚未收到删除回执时显示「待回执」。每个仓库最多保留 1024 个已核对的 job。队列采样漏掉的旧工作流重跑可能缺少记录，界面会显示尚未匹配的设备租约数。
 
@@ -307,7 +313,7 @@ flowchart LR
 
 员工设备无需配置公网入口，coordinator 也无需接收 GitHub webhook。Tailscale 优先尝试直连，网络条件受限时可经过中继。VM 从普通出站链路访问 GitHub 和软件源，tailnet 凭据只留在宿主机。已有企业 VPN 的团队也能将同一个设备 API 放在内网 HTTPS 反向代理之后。设备端要求远程地址使用 HTTPS，同机测试可用 `http://127.0.0.1:8787`。[Tailscale 连接方式](https://tailscale.com/docs/reference/connection-types)
 
-Coordinator 轮询 GitHub 的 queued / in_progress workflow runs 及其中的排队 job，按架构和现有租约估算需新增的容量。设备领取租约后，coordinator 签发一次性 JIT 配置。GitHub 决定把哪个符合标签的 job 交给上线的 runner。每台 VM 独立保存租约、恢复记录和删除回执，便于崩溃后逐台核对和清理。初次下载镜像及每次安装软件会增加冷启动时间。若池内没有可用设备，job 会留在 GitHub 队列。用相同标签重跑仍会进入同一队列。要改用 GitHub 托管机器，请取消等待中的运行，再派发已配置托管 runner 标签的工作流。如果工作流提供执行环境选项，也可以在派发时选择托管标签。[GitHub 路由及 ephemeral runner](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
+Coordinator 轮询 GitHub 的 queued / in_progress workflow runs 及其中的排队 job，按任务标签扣除已有租约。自动选择架构时，ARM64 和 x64 设备共用同一份待领取任务计数。设备领取租约后，coordinator 签发一次性 JIT 配置。GitHub 决定把哪个符合标签的 job 交给上线的 runner。每台 VM 独立保存租约、恢复记录和删除回执，便于崩溃后逐台核对和清理。初次下载镜像及每次安装软件会增加冷启动时间。若池内没有可用设备，job 会留在 GitHub 队列。用相同标签重跑仍会进入同一队列。要改用 GitHub 托管机器，请取消等待中的运行，再派发已配置托管 runner 标签的工作流。如果工作流提供执行环境选项，也可以在派发时选择托管标签。[GitHub 路由及 ephemeral runner](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
 
 </details>
 

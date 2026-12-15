@@ -18,7 +18,7 @@
 {{if .PolicyWarning}}<p class="notice">{{.PolicyWarning}}</p>{{end}}
 {{if .Truncated}}<p class="notice">本次查询达到条数上限，仅显示已读取的任务。</p>{{end}}
 {{range .Jobs}}<article><h3><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Name}}</a></h3>
-<p class="muted">{{.Workflow}}{{if .Branch}} · {{.Branch}}{{end}}{{if .Event}} · {{.Event}}{{end}} · job #{{.ID}} · 创建于 {{.Created}}<br><code>{{.Labels}}</code>{{if .CPUs}} · {{if .Arch}}{{.Arch}} · {{end}}{{.CPUs}} vCPU · {{.MemoryMiB}} MiB{{end}}</p>
+<p class="muted">{{.Workflow}}{{if .Branch}} · {{.Branch}}{{end}}{{if .Event}} · {{.Event}}{{end}} · job #{{.ID}} · 创建于 {{.Created}}<br><code>{{.Labels}}</code>{{if .CPUs}} · {{if eq .Arch "auto"}}ARM64 或 x64 · {{else if .Arch}}{{.Arch}} · {{end}}{{.CPUs}} vCPU · {{.MemoryMiB}} MiB{{end}}</p>
 <p>{{.Reason}}</p>{{if .ActionURL}}<a href="{{.ActionURL}}">{{.ActionLabel}}</a>{{end}}</article>{{else}}{{if not .QueueError}}<p>当前扫描范围内没有等待本池执行的任务。</p>{{end}}{{end}}
 <small>这里列出使用本池标签的任务。<a href="/#repo-setup">仓库的分支策略</a>决定哪些任务可以请求新 VM。Runner 上线后，GitHub 决定具体分派。</small>
 </section>

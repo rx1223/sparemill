@@ -40,7 +40,7 @@ func (p runnerPool) queueGuidance(j coordinator.QueueJob, eligible []deviceapi.D
 	}
 	reason = queueReason(j, eligible, leases, cpu, mem)
 	label, target = queueAction(j, eligible, leases, cpu, mem)
-	if p.ID != allDevices && strings.HasPrefix(target, "/?invite_arch=") {
+	if p.ID != allDevices && strings.HasSuffix(target, "#invite-devices") {
 		label, target = "管理 Runner 池", "/#runner-pools"
 	}
 	return
@@ -52,6 +52,13 @@ func (p runnerPool) queueGuidance(j coordinator.QueueJob, eligible []deviceapi.D
 func fullHost(h deviceapi.DeviceSnapshot, leases map[string]coordinator.LeaseState) (coordinator.LeaseState, bool) {
 	l, ok := leases[h.ID]
 	return l, ok && max(1, l.Occupied) >= max(1, h.MaxRunners)
+}
+
+func archLabel(arch string) string {
+	if arch == coordinator.AutoArch {
+		return "ARM64/x64"
+	}
+	return arch
 }
 
 // Report only facts about local capacity. GitHub routes jobs, so a preparing VM
@@ -70,7 +77,8 @@ func queueReason(job coordinator.QueueJob, hosts []deviceapi.DeviceSnapshot, lea
 	blocked := make(map[string]int)
 	var shortfalls []string
 	for _, h := range hosts {
-		if l, full := fullHost(h, leases); full && (l.Arch == job.Arch || h.Arch == job.Arch) {
+		matches := coordinator.MatchesArch(job.Arch, h.Arch)
+		if l, full := fullHost(h, leases); full && (matches || coordinator.MatchesArch(job.Arch, l.Arch)) {
 			if l.Busy {
 				busy++
 			} else if l.Retiring {
@@ -88,7 +96,7 @@ func queueReason(job coordinator.QueueJob, hosts []deviceapi.DeviceSnapshot, lea
 			paused++
 			continue
 		case protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule:
-			if h.Arch != job.Arch {
+			if !matches {
 				wrongArch++
 			} else {
 				blocked[h.State]++
@@ -99,7 +107,7 @@ func queueReason(job coordinator.QueueJob, hosts []deviceapi.DeviceSnapshot, lea
 			other++
 			continue
 		}
-		if h.Arch != job.Arch {
+		if !matches {
 			if h.Arch == "" {
 				unknown++
 			} else {
@@ -125,27 +133,27 @@ func queueReason(job coordinator.QueueJob, hosts []deviceapi.DeviceSnapshot, lea
 		}
 	}
 	if ready > 0 {
-		return fmt.Sprintf("有 %d 台 %s 设备报告的余量满足规格。GitHub 仍显示排队，等待下一次领取和分派。", ready, job.Arch)
+		return fmt.Sprintf("有 %d 台 %s 设备报告的余量满足规格。GitHub 仍显示排队，等待下一次领取和分派。", ready, archLabel(job.Arch))
 	}
 	var reasons []string
 	if preparing > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d 台同架构设备已取得租约，尚未观测到 GitHub job 开始", preparing))
+		reasons = append(reasons, fmt.Sprintf("%d 台架构匹配的设备已取得租约，尚未观测到 GitHub job 开始", preparing))
 	}
 	if busy > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d 台同架构设备正在执行其他任务", busy))
+		reasons = append(reasons, fmt.Sprintf("%d 台架构匹配的设备正在执行其他任务", busy))
 	}
 	if small > 0 {
-		reasons = append(reasons, fmt.Sprintf("需要 %d vCPU、%d MiB，%d 台同架构设备余量不足（%s）", cpus, memory, small, strings.Join(shortfalls, "，")))
+		reasons = append(reasons, fmt.Sprintf("需要 %d vCPU、%d MiB，%d 台架构匹配的设备余量不足（%s）", cpus, memory, small, strings.Join(shortfalls, "，")))
 	}
 	if wrongArch > 0 {
-		reasons = append(reasons, fmt.Sprintf("需要 %s，%d 台设备的架构不匹配", job.Arch, wrongArch))
+		reasons = append(reasons, fmt.Sprintf("需要 %s，%d 台设备的架构不匹配", archLabel(job.Arch), wrongArch))
 	}
 	if noDocker > 0 {
-		reasons = append(reasons, fmt.Sprintf("%d 台同架构设备不支持 Docker，请升级 Runner", noDocker))
+		reasons = append(reasons, fmt.Sprintf("%d 台架构匹配的设备不支持 Docker，请升级 Runner", noDocker))
 	}
 	for _, state := range []string{protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule} {
 		if blocked[state] > 0 {
-			reasons = append(reasons, fmt.Sprintf("%d 台同架构设备正在%s", blocked[state], deviceStateNames[state]))
+			reasons = append(reasons, fmt.Sprintf("%d 台架构匹配的设备正在%s", blocked[state], deviceStateNames[state]))
 		}
 	}
 	if paused > 0 {
@@ -193,7 +201,7 @@ func stamp(t time.Time) string {
 	}
 	return t.Local().Format("01-02 15:04:05 MST")
 }
-func smokePool(choice string, hosts []deviceapi.DeviceSnapshot, cpus, memory int) (string, error) {
+func smokePool(choice string, hosts []deviceapi.DeviceSnapshot, s coordinator.Settings) (string, error) {
 	if choice == "arm64" || choice == "x64" {
 		return "local-ci-" + choice, nil
 	}
@@ -201,7 +209,11 @@ func smokePool(choice string, hosts []deviceapi.DeviceSnapshot, cpus, memory int
 		return "", fmt.Errorf("请选择可用的设备架构")
 	}
 	for _, h := range hosts {
-		if h.State == "available" && h.CapacityKnown && h.CPUs >= cpus && h.MemoryMiB >= memory && (h.Arch == "arm64" || h.Arch == "x64") {
+		if canAcceptVM(h, coordinator.AutoArch, s.CPUs, s.MemoryMiB, s.Docker) {
+			// Exercise the repository policy without pinning the first reporting host.
+			if s.DefaultArch == coordinator.AutoArch {
+				return "sparemill", nil
+			}
 			return "local-ci-" + h.Arch, nil
 		}
 	}

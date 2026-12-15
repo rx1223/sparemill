@@ -229,8 +229,8 @@ func (c *control) applyLocked(s coordinator.Settings, persist bool, options *rep
 	if s.DefaultArch == "" {
 		s.DefaultArch = c.settings.DefaultArch
 	}
-	if s.DefaultArch != "" && s.DefaultArch != "arm64" && s.DefaultArch != "x64" {
-		return errors.New("请选择 arm64 或 x64 作为仓库默认架构")
+	if s.DefaultArch != "" && !coordinator.ValidArchPolicy(s.DefaultArch) {
+		return errors.New("请选择 auto、arm64 或 x64 作为仓库默认架构")
 	}
 	s.Repository = repositorySlug(s.Repository)
 	if s.Repository == "" {
@@ -521,7 +521,7 @@ func (c *control) panel(w http.ResponseWriter, r *http.Request) {
 		msg = "已连接 " + s.Repository + " 并保存配置。已验证任务列表和 Runner 列表的读取权限。"
 	}
 	if settingsError {
-		if draftArch == "arm64" || draftArch == "x64" {
+		if coordinator.ValidArchPolicy(draftArch) {
 			s.DefaultArch = draftArch
 		}
 		draftOptions.update(&s)

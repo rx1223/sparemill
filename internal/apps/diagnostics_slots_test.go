@@ -40,3 +40,34 @@ func TestQueueGuidanceChecksRemainingSlotsCapacityAndDocker(t *testing.T) {
 	l.Retiring = true
 	check("回收", false)
 }
+
+func TestAutoQueueGuidanceUsesBothArchitectures(t *testing.T) {
+	job := coordinator.QueueJob{Arch: coordinator.AutoArch, CPUs: 4, MemoryMiB: 8192, Docker: true, URL: "https://github.com/example/project/actions/runs/1/job/2"}
+	arm := deviceapi.DeviceSnapshot{ID: "arm", Arch: "arm64", State: "available", Docker: true, CapacityKnown: true, CPUs: 4, MemoryMiB: 8192}
+	x64 := arm
+	x64.ID, x64.Arch = "intel", "x64"
+	hosts := []deviceapi.DeviceSnapshot{arm, x64}
+	leases := map[string]coordinator.LeaseState{}
+	pool := runnerPool{ID: allDevices}
+	check := func(want, target string) {
+		t.Helper()
+		reason, label, action := pool.queueGuidance(job, hosts, leases, 2, 3072)
+		if !strings.Contains(reason, want) || action != target || strings.Contains(label, "auto") {
+			t.Fatalf("got %q %q %q, want %q %q", reason, label, action, want, target)
+		}
+	}
+	check("2 台 ARM64/x64", job.URL)
+	leases[arm.ID] = coordinator.LeaseState{Arch: "arm64", Busy: true}
+	check("1 台 ARM64/x64", job.URL)
+	hosts[1].MemoryMiB--
+	check("余量不足", "/monitor#devices")
+	hosts[1].MemoryMiB++
+	hosts[1].Docker = false
+	check("不支持 Docker", "/monitor#devices")
+	hosts = nil
+	check("还没有配对", "/#invite-devices")
+	pool.ID = "team"
+	check(errPoolEmpty.Error(), "/#runner-pools")
+	hosts = []deviceapi.DeviceSnapshot{{Arch: "unknown", State: "available"}}
+	check("架构不匹配", "/#runner-pools")
+}

@@ -241,7 +241,7 @@
 <div id="activity" data-repo="{{.Repo}}"><p>正在读取任务队列和设备报告…</p></div><script defer src="/monitor.js"></script>
 {{if not $inviteFirst}}{{template "invite-devices" .}}{{end}}
 {{template "repo-setup" .}}
-<details class="card"><summary>自己的工作流该用哪个标签？</summary><p>普通任务只需填写 <code>runs-on: sparemill</code>。{{if .DefaultArch}}这个仓库使用已保存的 {{.DefaultArch}} 架构。{{else}}首台设备报告后，Coordinator 会选择并保存仓库默认架构。{{end}}需要特定架构的任务可指定 <code>sparemill-arm64</code> 或 <code>sparemill-x64</code>。需要更大或更小的 VM 时，<code>sparemill-4cpu-8gib</code> 使用默认架构、4 个 vCPU 和 8 GiB 内存，<code>sparemill-arm64-4cpu-8gib</code> 同时指定 ARM64。省略规格时使用仓库的 VM 资源设置。原有的 <code>local-ci-arm64</code> 和 <code>local-ci-x64</code> 继续有效。</p></details>
+<details class="card"><summary>自己的工作流该用哪个标签？</summary><p>普通任务只需填写 <code>runs-on: sparemill</code>。{{if eq .DefaultArch "auto"}}已开启自动选择架构，池内可用的 ARM64 或 x64 设备都能接单。{{else if .DefaultArch}}这个仓库使用已保存的 {{.DefaultArch}} 架构。{{else}}首台设备报告后，Coordinator 会选择并保存仓库默认架构。{{end}}需要特定架构的任务可指定 <code>sparemill-arm64</code> 或 <code>sparemill-x64</code>。<code>sparemill-4cpu-8gib</code> 沿用仓库的架构设置，申请 4 个 vCPU 和 8 GiB 内存，<code>sparemill-arm64-4cpu-8gib</code> 同时指定 ARM64。省略规格时使用仓库的 VM 资源设置。原有的 <code>local-ci-arm64</code> 和 <code>local-ci-x64</code> 继续有效。</p></details>
 {{end}}
 <div class="row"><a href="/">刷新状态</a><a href="/updates">软件更新</a><form method="post" action="/quit"><button class="secondary">退出 Coordinator</button></form></div>
 {{end}}
@@ -294,7 +294,7 @@
   <h3 id="hosted-heading">GitHub 托管 Runner 兜底</h3>
   <label><input type="checkbox" name="hostedFallback" {{if .HostedFallback}}checked{{end}} aria-describedby="hosted-hint hosted-cost"> 本地算力不足时允许新任务使用 GitHub 托管的 Linux Runner</label>
   <input type="hidden" name="hostedFallback" value="off">
-  <p id="hosted-hint">保留 <code>runs-on: sparemill</code> 的任务仍只在本地跑。如需开启，请为本仓库的 GitHub App 或个人令牌授予 <strong>Variables 读写权限</strong>。选定默认架构，默认规格不超过 2 vCPU、8192 MiB。勾选并验证保存后，替换需要兜底的任务中 <code>runs-on</code> 这一行。</p>
+  <p id="hosted-hint">保留 <code>runs-on: sparemill</code> 的任务仍只在本地跑。如需开启，请为本仓库的 GitHub App 或个人令牌授予 <strong>Variables 读写权限</strong>。选定默认架构，默认规格不超过 2 vCPU、8192 MiB。选择「自动选择架构」后，托管任务使用 x64。勾选并验证保存后，替换需要兜底的任务中 <code>runs-on</code> 这一行。</p>
   <p id="hosted-cost" class="notice">GitHub 可能收取托管费用。管理端离线时，GitHub 沿用上次发布的 <code>SPAREMILL_HOSTED</code> 变量值。已排队或正在运行的任务不会改派。</p>
   {{if .Hosted.Error}}<p class="error" role="alert">{{.Hosted.Error}}</p>{{end}}
   {{if .Hosted.Enabled}}
@@ -337,9 +337,9 @@
 
 <label>GitHub 令牌<input type="password" name="token" autocomplete="off" {{if .Repo}}placeholder="留空保留现有令牌"{{else}}placeholder="粘贴刚刚复制的令牌"{{end}}></label>
 </details>
-<details><summary>普通任务的默认架构 · {{if .DefaultArch}}{{.DefaultArch}}{{else}}自动推荐{{end}}</summary>
-<p>Coordinator 根据已连接的共享设备推荐并保存仓库默认架构。使用 <code>runs-on: sparemill</code> 的任务始终等待该架构的设备。{{if .RecommendedArch}}当前设备推荐 {{.RecommendedArch}}。{{end}}</p>
-<label>仓库默认架构<select name="defaultArch">{{if not .DefaultArch}}<option value="">根据设备自动推荐并保存</option>{{end}}<option value="arm64" {{if eq .DefaultArch "arm64"}}selected{{end}}>ARM64</option><option value="x64" {{if eq .DefaultArch "x64"}}selected{{end}}>x64</option></select></label>
+<details><summary>普通任务的默认架构 · {{if eq .DefaultArch "auto"}}自动选择架构{{else if .DefaultArch}}{{.DefaultArch}}{{else}}推荐一次并保存{{end}}</summary>
+<p id="architecture-hint">开启自动选择架构后，<code>runs-on: sparemill</code> 会使用池内第一台满足要求的空闲 ARM64 或 x64 设备。选定 ARM64 或 x64 后，任务会等待对应架构的设备。工作流中明确指定的架构始终优先。{{if and (not .DefaultArch) .RecommendedArch}}当前推荐 {{.RecommendedArch}}。{{end}}</p>
+<label>仓库默认架构<select name="defaultArch" aria-describedby="architecture-hint">{{if not .DefaultArch}}<option value="">根据设备推荐一次并保存</option>{{end}}<option value="auto" {{if eq .DefaultArch "auto"}}selected{{end}}>自动选择架构</option><option value="arm64" {{if eq .DefaultArch "arm64"}}selected{{end}}>ARM64</option><option value="x64" {{if eq .DefaultArch "x64"}}selected{{end}}>x64</option></select></label>
 </details>
 <details><summary>每个任务的资源 · {{.CPUs}} vCPU / {{.Memory}} MiB</summary>
 <div class="row"><label>每个任务的 vCPU<input name="cpus" type="number" min="1" max="256" value="{{.CPUs}}" required></label>

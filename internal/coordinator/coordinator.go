@@ -2,7 +2,6 @@
 package coordinator
 
 import (
-	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -60,6 +59,7 @@ var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$
 
 type reservation struct {
 	Device, Arch   string
+	AutoArch       bool   `json:",omitempty"`
 	Pool           string `json:",omitempty"` // empty in earlier journals means the unsized architecture pool
 	RunnerID       int64
 	Expires        time.Time
@@ -116,8 +116,8 @@ func NewWithKeyDir(settings Settings, stateDir, keyDir string) (*Coordinator, er
 	if app && settings.GitHubApp == nil || !app && (settings.AuthMode != "" && settings.AuthMode != "pat" || strings.TrimSpace(settings.GitHubToken) == "") {
 		return nil, errors.New("missing or invalid GitHub credentials")
 	}
-	if settings.DefaultArch != "" && runnerHashes[settings.DefaultArch] == "" {
-		return nil, errors.New("仓库默认架构须为 arm64 或 x64")
+	if settings.DefaultArch != "" && !ValidArchPolicy(settings.DefaultArch) {
+		return nil, errors.New("仓库默认架构须为 auto、arm64 或 x64")
 	}
 	if err := os.MkdirAll(stateDir, 0700); err != nil {
 		return nil, err
@@ -128,7 +128,7 @@ func NewWithKeyDir(settings Settings, stateDir, keyDir string) (*Coordinator, er
 	c.history.autoRetry = settings.AutoRetryRunnerLoss
 	c.history.open(stateDir, settings.Repository)
 	for _, e := range c.history.entries {
-		if e.Retry.Generic && e.Retry.holds() && e.Evidence.Arch != settings.DefaultArch {
+		if e.Retry.Generic && e.Retry.holds() && archPolicy(e.Evidence.Arch, e.Retry.AutoArch) != settings.DefaultArch {
 			return nil, errors.New("使用仓库默认架构的任务正在重跑，请在重跑结束后更改默认架构")
 		}
 	}
@@ -151,7 +151,7 @@ func NewWithKeyDir(settings Settings, stateDir, keyDir string) (*Coordinator, er
 		return nil, errors.New("previous repository still has leases to clean up")
 	}
 	for id, r := range state.Reservations {
-		if p, ok := parsePoolLabel(r.Pool); ok && p.Arch == "" && r.Arch != settings.DefaultArch {
+		if p, ok := parsePoolLabel(r.Pool); ok && p.Arch == "" && archPolicy(r.Arch, r.AutoArch) != settings.DefaultArch {
 			return nil, errors.New("请等待现有 sparemill Runner 注销后再更改仓库默认架构")
 		}
 		if r.VerifiedAt.IsZero() {
@@ -170,7 +170,7 @@ func NewWithKeyDir(settings Settings, stateDir, keyDir string) (*Coordinator, er
 func (c *Coordinator) SetDefaultArch(arch string) {
 	c.claimMu.Lock()
 	defer c.claimMu.Unlock()
-	if c.settings.DefaultArch == "" && runnerHashes[arch] != "" {
+	if c.settings.DefaultArch == "" && ValidArchPolicy(arch) {
 		c.settings.DefaultArch = arch
 		c.resetScan()
 	}
@@ -305,7 +305,12 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 		return nil, err
 	}
 	id := hex.EncodeToString(raw[:])
-	r := reservation{Device: deviceID, Arch: arch, Pool: pool.key, Expires: c.clock().Add(leaseTTL), VerifiedAt: verifiedAt, CheckIdleAfter: c.clock().Add(idleStartupGrace)}
+	// Share the same permit across both architectures. Resolve it only here,
+	// while claimMu serializes offers, and always persist the real host ISA.
+	r := reservation{
+		Device: deviceID, Arch: arch, AutoArch: pool.arch == AutoArch, Pool: pool.key,
+		Expires: c.clock().Add(leaseTTL), VerifiedAt: verifiedAt, CheckIdleAfter: c.clock().Add(idleStartupGrace),
+	}
 	c.mu.Lock()
 	err = c.update(func(rs map[string]reservation) { rs[id] = r })
 	c.mu.Unlock()
@@ -334,14 +339,26 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 	return &protocol.Lease{Docker: c.settings.Docker, Repository: c.settings.Repository, ID: id, RunnerID: runnerID, CPUs: pool.cpus, MemoryMiB: pool.memoryMiB, JITConfig: config, RunnerVersion: runnerVersion, RunnerSHA256: runnerHashes[arch]}, nil
 }
 
+// When GitHub timestamps match, prefer the job that needs this architecture.
+// A device of the other architecture can still take the flexible job.
+func (p *poolDemand) precedes(other *poolDemand) bool {
+	if !p.oldest.Equal(other.oldest) {
+		return p.oldest.Before(other.oldest)
+	}
+	if (p.arch == AutoArch) != (other.arch == AutoArch) {
+		return other.arch == AutoArch
+	}
+	return p.key < other.key
+}
+
 // Each JIT can serve exactly one pool. Select the oldest compatible demand.
 func (c *Coordinator) fittingPool(arch string, cpus, memoryMiB int) *poolDemand {
 	var best *poolDemand
 	for _, pool := range c.permits {
-		if pool.count <= 0 || pool.arch != arch || pool.cpus > cpus || pool.memoryMiB > memoryMiB {
+		if pool.count <= 0 || !MatchesArch(pool.arch, arch) || pool.cpus > cpus || pool.memoryMiB > memoryMiB {
 			continue
 		}
-		if best == nil || cmp.Or(pool.oldest.Compare(best.oldest), strings.Compare(pool.key, best.key)) < 0 {
+		if best == nil || pool.precedes(best) {
 			best = pool
 		}
 	}

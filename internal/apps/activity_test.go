@@ -25,15 +25,16 @@ func TestJobDiagnosticsUsesOnlyFreshMatchableOffers(t *testing.T) {
 		{Name: "其他架构", State: protocol.WaitingForPower, Arch: "arm64"},
 	}
 	reason := queueReason(job, hosts, nil, 2, 4096)
-	for _, want := range []string{"美术组 可提供 4 vCPU、2048 MiB", "2 台设备的架构不匹配", "缺少近期", "已暂停共享", "1 台同架构设备正在等待外接电源", "1 台同架构设备正在等待可用磁盘空间", "1 台同架构设备正在等待电脑空闲", "1 台同架构设备正在等待接单时段"} {
+	for _, want := range []string{"美术组 可提供 4 vCPU、2048 MiB", "2 台设备的架构不匹配", "缺少近期", "已暂停共享", "1 台架构匹配的设备正在等待外接电源", "1 台架构匹配的设备正在等待可用磁盘空间", "1 台架构匹配的设备正在等待电脑空闲", "1 台架构匹配的设备正在等待接单时段"} {
 		if !strings.Contains(reason, want) {
 			t.Errorf("missing %s in %s", want, reason)
 		}
 	}
-	if _, err := smokePool("auto", hosts[1:], 2, 4096); err == nil {
+	s := coordinator.Settings{CPUs: 2, MemoryMiB: 4096}
+	if _, err := smokePool("auto", hosts[1:], s); err == nil {
 		t.Fatal("auto offered stale or insufficient machine")
 	}
-	if pool, err := smokePool("auto", hosts, 2, 4096); err != nil || pool != "local-ci-arm64" {
+	if pool, err := smokePool("auto", hosts, s); err != nil || pool != "local-ci-arm64" {
 		t.Fatal(pool, err)
 	}
 	hosts[1].ID = "device"

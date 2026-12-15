@@ -25,10 +25,10 @@ type poolOption struct {
 	Ready       bool
 }
 
-func readyPools(hosts []deviceapi.DeviceSnapshot, cpus, memory int) map[string]bool {
+func readyPools(hosts []deviceapi.DeviceSnapshot, s coordinator.Settings) map[string]bool {
 	available := map[string]bool{}
 	for _, h := range hosts {
-		if h.State == "available" && h.CapacityKnown && h.CPUs >= cpus && h.MemoryMiB >= memory {
+		if canAcceptVM(h, coordinator.AutoArch, s.CPUs, s.MemoryMiB, s.Docker) {
 			available[h.Arch] = true
 		}
 	}
@@ -48,6 +48,9 @@ func workflowRow(job coordinator.WorkflowJobPreview, defaultArch string, ready m
 		return row
 	}
 	row.Suggested = poolOption{defaultArch, "sparemill", ready[defaultArch]}
+	if defaultArch == coordinator.AutoArch {
+		row.Suggested.Ready = ready["arm64"] || ready["x64"]
+	}
 	for _, arch := range []string{"arm64", "x64"} {
 		row.Options = append(row.Options, poolOption{arch, "sparemill-" + arch, ready[arch]})
 	}
@@ -98,7 +101,7 @@ func (c *control) serveWorkflowConnect(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			v.Err = err.Error()
 		}
-		ready := readyPools(c.eligibleDevices(time.Now()), s.CPUs, s.MemoryMiB)
+		ready := readyPools(c.eligibleDevices(time.Now()), s)
 		for _, j := range v.Review.Jobs {
 			v.Rows = append(v.Rows, workflowRow(j, s.DefaultArch, ready))
 		}

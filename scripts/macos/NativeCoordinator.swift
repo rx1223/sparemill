@@ -15,6 +15,14 @@ private extension Dictionary where Key == String, Value == Any {
     func rows(_ key: String) -> [Record] { self[key] as? [Record] ?? [] }
 }
 
+private func jobArchitecture(_ value: String, _ model: NativePanelModel) -> String {
+    switch value {
+    case "auto": return model.t("Auto (ARM64 or x64)", "自动（ARM64 或 x64）")
+    case "arm64": return "ARM64"
+    default: return value
+    }
+}
+
 private func guestSize(_ record: Record) -> String {
     guard let cpu = record["cpus"] as? Int, cpu > 0,
           let mib = record["memory_mib"] as? Int, mib > 0 else { return "—" }
@@ -179,7 +187,7 @@ private struct CoordinatorOverview: View {
                     LabeledContent(model.t("Connected repository", "已连接仓库")) {
                         GitHubLink(title: model.status.value("repository"), destination: "https://github.com/" + model.status.value("repository"))
                     }
-                    LabeledContent(model.t("Default runner", "默认 Runner"), value: [model.status.value("default_arch").uppercased(), guestSize(model.status)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    LabeledContent(model.t("Default runner", "默认 Runner"), value: [jobArchitecture(model.status.value("default_arch"), model), guestSize(model.status)].filter { !$0.isEmpty }.joined(separator: " · "))
                     LabeledContent(model.t("Branch policy", "分支策略")) {
                         Button(model.status.flag("trusted_branches") ? model.t("Trusted branches and PRs", "可信分支和 PR") : model.t("Default branch only", "仅默认分支")) {
                             model.navigate(.repository)
@@ -234,7 +242,7 @@ private struct CoordinatorOverview: View {
                     ForEach(pending) { row in
                         VStack(alignment: .leading, spacing: 4) {
                             GitHubLink(title: row.record.value("name"), destination: row.record.value("url"))
-                            Text([row.record.value("workflow"), guestSize(row.record)].joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            Text([row.record.value("workflow"), jobArchitecture(row.record.value("arch"), model), guestSize(row.record)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             Text(row.record.value("reason")).textSelection(.enabled)
                             queueAction(row.record)
                         }
@@ -411,8 +419,8 @@ private struct WorkflowOptions: View {
                 if !routing.value("error").isEmpty { Text(routing.value("error")).foregroundStyle(.orange) }
             }
             if hosted {
-                Text(model.t("Choose a default architecture, up to 2 vCPUs and 8192 MiB. Grant Variables read and write to the GitHub App or token. Save, then replace the runs-on line in each eligible job. Literal sparemill labels always stay local.",
-                             "选定默认架构，默认规格不超过 2 vCPU、8192 MiB。为 GitHub App 或令牌授予 Variables 读写权限，保存后替换允许兜底的任务的 runs-on 行。固定 sparemill 标签始终在本地执行。"))
+                Text(model.t("Choose a default architecture, up to 2 vCPUs and 8192 MiB. Grant Variables read and write to the GitHub App or token. Save, then replace the runs-on line in each eligible job. Literal sparemill labels always stay local. With Auto Architecture, hosted jobs use x64.",
+                             "选定默认架构，默认规格不超过 2 vCPU、8192 MiB。为 GitHub App 或令牌授予 Variables 读写权限，保存后替换允许兜底的任务的 runs-on 行。固定 sparemill 标签始终在本地执行。选择「自动选择架构」后，托管任务使用 x64。"))
                 snippet(routing.value("runs_on"), model.t("Copy runs-on", "复制 runs-on"))
                 Label(model.t("New runs only. GitHub may bill for 2 vCPU / 8 GB Linux. An outage can leave SPAREMILL_HOSTED set to cloud. Stop Coordinator before setting it to local on GitHub.",
                               "仅影响新运行。GitHub 托管 Linux 为 2 vCPU / 8 GB，可能收费。断网后可能沿用云端设置。应先停用管理端，再到 GitHub 把 SPAREMILL_HOSTED 改为 local。"), systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
@@ -492,7 +500,7 @@ private struct CoordinatorJobs: View {
                     Divider()
                     Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
                         GridRow { Text(model.t("GitHub job", "GitHub 任务")); GitHubLink(title: "#"+job.value("job_id")+" · "+job.value("name"), destination: job.value("url")) }
-                        GridRow { Text(model.t("Virtual machine", "虚拟机")); Text(job.value("arch").uppercased()+" · "+guestSize(job)) }
+                        GridRow { Text(model.t("Virtual machine", "虚拟机")); Text(jobArchitecture(job.value("arch"), model)+" · "+guestSize(job)) }
                         GridRow {
                             Text(model.t("Timing", "耗时"))
                             Text([("created_to_start_seconds", model.t("to start", "等待开始")), ("vm_preparation_seconds", model.t("VM setup", "准备")), ("job_run_seconds", model.t("execution", "执行"))]
@@ -2012,6 +2020,9 @@ private struct CoordinatorRepository: View {
         .onAppear { loadConfiguration() }
         .onChange(of: model.status.value("auth_mode")) { _, _ in token = ""; loadConfiguration() }
         .onChange(of: model.status.flag("trusted_branches")) { _, enabled in trustedBranches = enabled }
+        .onChange(of: model.status.value("default_arch")) { previous, current in
+            if arch == previous { arch = current }
+        }
         .onChange(of: authMode) { _, mode in showPAT = mode == "pat"; token = "" }
         .onChange(of: model.resultRevision) { _,_ in
             if model.lastCommand == "configure" {
@@ -2083,8 +2094,16 @@ private struct CoordinatorRepository: View {
         }
         Section(model.t("Job defaults", "任务默认设置")) {
             Picker(model.t("Architecture", "架构"), selection: $arch) {
-                if model.status.value("default_arch").isEmpty { Text(model.t("Recommend from devices", "根据设备推荐")).tag("") }
+                if arch.isEmpty || model.status.value("default_arch").isEmpty {
+                    Text(model.t("Recommend once and save", "推荐一次并保存")).tag("")
+                }
+                Text(model.t("Auto Architecture", "自动选择架构")).tag("auto")
                 Text("ARM64").tag("arm64"); Text("x64").tag("x64")
+            }
+            if arch == "auto" {
+                Text(model.t("Each job uses the first available ARM64 or x64 device in this pool that meets its requirements. Use sparemill-arm64 or sparemill-x64 to require one architecture.",
+                             "池内满足要求的 ARM64 或 x64 设备，哪台先空闲就用哪台。任务需要固定架构时，请使用 sparemill-arm64 或 sparemill-x64。"))
+                    .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             HStack {
                 Text(model.t("Virtual CPUs", "虚拟 CPU")); Spacer()

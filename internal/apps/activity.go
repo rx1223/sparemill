@@ -144,7 +144,7 @@ func (c *control) startSmokeRun(ctx context.Context, choice string) (coordinator
 			return previous, errors.New("此 Runner 池暂无设备报告所选架构，请检查成员或选择其他架构")
 		}
 	}
-	pool, err := smokePool(choice, hosts, c.settings.CPUs, c.settings.MemoryMiB)
+	pool, err := smokePool(choice, hosts, c.settings)
 	if err != nil {
 		return previous, err
 	}
@@ -227,23 +227,31 @@ func queueAction(j coordinator.QueueJob, hosts []deviceapi.DeviceSnapshot, lease
 	if j.CPUs > 0 {
 		cpu, mem = j.CPUs, j.MemoryMiB
 	}
-	if j.PolicyReason != "" || (j.Arch != "x64" && j.Arch != "arm64") {
+	if j.PolicyReason != "" || !coordinator.ValidArchPolicy(j.Arch) {
 		if j.WorkflowID > 0 {
 			return "查看此工作流的配置", fmt.Sprintf("/workflows/connect?id=%d", j.WorkflowID)
 		}
 		return "选择要检查的工作流", "/workflows/connect"
 	}
 	for _, h := range hosts {
-		if h.Arch == j.Arch && (!j.Docker || h.Docker) && h.State == "available" && h.CapacityKnown && h.CPUs >= cpu && h.MemoryMiB >= mem {
+		if canAcceptVM(h, j.Arch, cpu, mem, j.Docker) {
 			if _, full := fullHost(h, leases); !full {
 				return "查看 GitHub 排队进度", j.URL
 			}
 		}
 	}
 	for _, h := range hosts {
-		if h.Arch == j.Arch {
-			return "查看 " + j.Arch + " 设备状态", "/monitor?arch=" + j.Arch + "#devices"
+		if coordinator.MatchesArch(j.Arch, h.Arch) {
+			target := "/monitor#devices"
+			if j.Arch != coordinator.AutoArch {
+				target = "/monitor?arch=" + j.Arch + "#devices"
+			}
+			return "查看 " + archLabel(j.Arch) + " 设备状态", target
 		}
 	}
-	return "邀请一台 " + j.Arch + " 设备", "/?invite_arch=" + j.Arch + "#invite-devices"
+	target := "/#invite-devices"
+	if j.Arch != coordinator.AutoArch {
+		target = "/?invite_arch=" + j.Arch + "#invite-devices"
+	}
+	return "邀请一台 " + archLabel(j.Arch) + " 设备", target
 }

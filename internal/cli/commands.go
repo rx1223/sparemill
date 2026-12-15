@@ -42,7 +42,7 @@ func Help(role string, english bool) string {
   pool update --id POOL_ID --name NAME (--device DEVICE_ID ... | --empty)
   pool assign --repo OWNER/REPO --pool POOL_ID|all|none
   pool delete --id POOL_ID
-  configure --repo OWNER/REPO --cpu N --memory 3GiB [--auth app|pat] [--token-stdin] [--default-arch arm64|x64] [--auto-retry-runner-loss=true|false] [--trusted-branches=true|false] [--docker=true|false] [--hosted-fallback=true|false]
+  configure --repo OWNER/REPO --cpu N --memory 3GiB [--auth app|pat] [--token-stdin] [--default-arch auto|arm64|x64] [--auto-retry-runner-loss=true|false] [--trusted-branches=true|false] [--docker=true|false] [--hosted-fallback=true|false]
   queue | devices | revoke --id DEVICE_ID
   invite [--count N | --recipient NAME ...] | invites
   invite-reissue --id INVITE_ID | invite-revoke --id INVITE_ID
@@ -436,8 +436,8 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 		}
 		op.body = object{"cpu": *cpu, "memory_mib": mem}
 		if name == "configure" {
-			if defaultArch != "" && defaultArch != "x64" && defaultArch != "arm64" {
-				return op, errors.New("--default-arch 仅支持 arm64 或 x64")
+			if defaultArch != "" && defaultArch != "auto" && defaultArch != "x64" && defaultArch != "arm64" {
+				return op, errors.New("--default-arch 仅支持 auto、arm64 或 x64")
 			}
 			if repo == "" || *cpu < 1 || mem < 1024 {
 				return op, errors.New("请指定 --repo、至少 1 个 CPU 和 1024MiB 内存")

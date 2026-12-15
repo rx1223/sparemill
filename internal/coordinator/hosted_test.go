@@ -181,3 +181,27 @@ func TestWorkflowHostedAndDockerPreview(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoArchitectureHostedTarget(t *testing.T) {
+	_, c := newFixture(t)
+	c.settings.DefaultArch = AutoArch
+	c.settings.HostedFallback = true
+	c.settings.Docker = true
+	arm := deviceapi.DeviceSnapshot{State: "available", CapacityKnown: true, Arch: "arm64", CPUs: 2, MemoryMiB: 3072, Docker: true}
+	x64 := arm
+	x64.Arch = "x64"
+	for _, devices := range [][]deviceapi.DeviceSnapshot{{arm}, {x64}, {arm, x64}} {
+		if c.hostedTarget(devices) != "local" {
+			t.Fatalf("fell back despite a compatible device: %+v", devices)
+		}
+	}
+	arm.State, x64.Docker = "paused", false
+	if c.hostedTarget([]deviceapi.DeviceSnapshot{arm, x64}) != "x64" {
+		t.Fatal("expected standard hosted x64 with neither device eligible")
+	}
+	for _, arch := range []string{"", "auto", "riscv64"} {
+		if MatchesArch(AutoArch, arch) {
+			t.Fatalf("accepted invalid device architecture %q", arch)
+		}
+	}
+}

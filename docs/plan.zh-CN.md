@@ -13,7 +13,7 @@
 
 桌面程序可以常驻。真正向 GitHub 报到的 Actions runner 位于临时 VM 内，每个 runner 只接一个 job。GitHub 负责把符合标签的 job 分给上线的 runner，因此一条排队通知只能用来估计容量，不能当作某个 job 已分配给某台电脑的证明。正常结束、取消和异常退出都需要回收 VM；程序或电脑意外关机时，应在下次启动核对遗留资源。销毁之前应将必要诊断带出 VM，避免随镜像一起丢失。[GitHub 自托管 runner 的调度、临时注册和日志](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
 
-首版面向 macOS 和 Linux 主机，先验证 Linux 来宾。Apple Silicon 主机优先跑 Linux arm64，Intel Mac 和常见 Intel/AMD Linux 主机优先跑 Linux x64。普通任务写 `runs-on: sparemill`，沿用仓库已保存的默认架构。需要原生架构的任务可以指定 `sparemill-arm64` 或 `sparemill-x64`。已有的 `local-ci-arm64` 和 `local-ci-x64` 标签继续使用相同架构的设备池。请预先验证所用镜像、工具链和第三方 Actions 的架构支持。有 Xcode 或 Windows 依赖的工作流继续保留原有执行环境。不同主机与来宾组合应分别通过真机测试，再列为支持平台。
+首版面向 macOS 和 Linux 主机，先验证 Linux 来宾。Apple Silicon 主机优先跑 Linux arm64，Intel Mac 和常见 Intel/AMD Linux 主机优先跑 Linux x64。普通任务写 `runs-on: sparemill`。每个仓库可以固定架构，也可以开启「自动选择架构」，由先来接单且符合条件的 ARM64 或 x64 设备运行。需要原生架构的任务可以指定 `sparemill-arm64` 或 `sparemill-x64`。已有的 `local-ci-arm64` 和 `local-ci-x64` 标签继续使用相同架构的设备池。请预先验证所用镜像、工具链和第三方 Actions 的架构支持。有 Xcode 或 Windows 依赖的工作流继续保留原有执行环境。不同主机与来宾组合应分别通过真机测试，再列为支持平台。
 
 ## 没有公网 IP 怎样接任务
 

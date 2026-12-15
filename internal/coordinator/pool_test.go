@@ -18,7 +18,7 @@ func TestPoolResourceLabels(t *testing.T) {
 			t.Errorf("%q: got %+v, want %+v", label, got, want)
 		}
 	}
-	for _, label := range []string{"", "x64", "sparemill-", "sparemill-01cpu-2gib", "sparemill-2cpu-0gib", "sparemill-+2cpu-1gib", "sparemill-2cpu-2gb", "sparemill-2cpu", "sparemill-2cpu-2gib-x64", "local-ci-2cpu-2gib", "sparemill-4cpu-" + strconv.FormatUint(^uint64(0), 10) + "gib"} {
+	for _, label := range []string{"", "x64", "sparemill-auto", "sparemill-auto-4cpu-8gib", "sparemill-", "sparemill-01cpu-2gib", "sparemill-2cpu-0gib", "sparemill-+2cpu-1gib", "sparemill-2cpu-2gb", "sparemill-2cpu", "sparemill-2cpu-2gib-x64", "local-ci-2cpu-2gib", "sparemill-4cpu-" + strconv.FormatUint(^uint64(0), 10) + "gib"} {
 		if _, ok := parsePoolLabel(label); ok {
 			t.Errorf("accepted invalid label %q", label)
 		}

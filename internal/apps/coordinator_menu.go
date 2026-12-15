@@ -3,6 +3,7 @@ package apps
 import (
 	"fmt"
 
+	"github.com/rx1223/sparemill/internal/coordinator"
 	"github.com/rx1223/sparemill/internal/localui"
 )
 
@@ -14,8 +15,11 @@ func (c *control) MenuState() localui.MenuState {
 		return state
 	}
 	arch := c.settings.DefaultArch
-	if arch == "" {
+	switch arch {
+	case "":
 		arch = "等待设备报告"
+	case coordinator.AutoArch:
+		arch = "自动选择架构"
 	}
 	state.Label = fmt.Sprintf("仓库 %s · %v", c.settings.Repository, arch)
 	active := c.engine.Active()

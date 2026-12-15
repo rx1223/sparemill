@@ -9,6 +9,11 @@ import (
 	"github.com/rx1223/sparemill/internal/store"
 )
 
+func canAcceptVM(h deviceapi.DeviceSnapshot, arch string, cpu, mem int, docker bool) bool {
+	return coordinator.MatchesArch(arch, h.Arch) && (!docker || h.Docker) &&
+		h.State == "available" && h.CapacityKnown && h.CPUs >= cpu && h.MemoryMiB >= mem
+}
+
 // Prefer the pool with the most devices ready for this VM size, then the
 // most devices reporting. When both pools are equally represented, use x64.
 func recommendedArch(devices []deviceapi.DeviceSnapshot, cpus, memoryMiB int) string {

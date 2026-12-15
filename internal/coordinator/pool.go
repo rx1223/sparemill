@@ -6,6 +6,30 @@ import (
 	"strings"
 )
 
+// AutoArch is a repository policy, never a device architecture or a GitHub label.
+const AutoArch = "auto"
+
+// ValidArchPolicy reports whether a repository has a usable architecture setting.
+// The empty value is reserved for a pending first-device recommendation.
+func ValidArchPolicy(arch string) bool {
+	return arch == AutoArch || runnerHashes[arch] != ""
+}
+
+// MatchesArch accepts only offers for which a native Actions runner is available.
+// An unset repository default still waits for the first recommendation.
+func MatchesArch(requested, offered string) bool {
+	return runnerHashes[offered] != "" && (requested == AutoArch || requested == offered)
+}
+
+// Older journals recorded only the actual host architecture. Preserve the
+// policy as well so that switching modes cannot retarget an outstanding JIT.
+func archPolicy(actual string, auto bool) string {
+	if auto {
+		return AutoArch
+	}
+	return actual
+}
+
 // Key identifies labels that the same GitHub registration can serve. Only the
 // two historical aliases of each unsized architecture share a registration.
 type poolSpec struct {

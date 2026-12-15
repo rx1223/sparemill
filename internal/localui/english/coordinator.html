@@ -241,7 +241,7 @@
 <div id="activity" data-repo="{{.Repo}}"><p>Loading queued jobs and device reports…</p></div><script defer src="/monitor.js"></script>
 {{if not $inviteFirst}}{{template "invite-devices" .}}{{end}}
 {{template "repo-setup" .}}
-<details class="card"><summary>Which label should I use in my workflow?</summary><p>For ordinary jobs, use <code>runs-on: sparemill</code>. {{if .DefaultArch}}This repository uses its saved {{.DefaultArch}} architecture.{{else}}When a device reports its architecture, Coordinator recommends and saves the repository default.{{end}} Use <code>sparemill-arm64</code> or <code>sparemill-x64</code> for jobs that need a specific architecture. A job requesting <code>sparemill-4cpu-8gib</code> gets 4 vCPUs and 8 GiB on the default architecture. Use <code>sparemill-arm64-4cpu-8gib</code> to also require ARM64. Labels without a size use the repository’s VM settings. Existing <code>local-ci-arm64</code> and <code>local-ci-x64</code> labels remain supported.</p></details>
+<details class="card"><summary>Which label should I use in my workflow?</summary><p>For ordinary jobs, use <code>runs-on: sparemill</code>. {{if eq .DefaultArch "auto"}}Auto Architecture lets each job run on an available ARM64 or x64 device in this pool.{{else if .DefaultArch}}This repository uses its saved {{.DefaultArch}} architecture.{{else}}When a device reports its architecture, Coordinator recommends and saves the repository default.{{end}} Use <code>sparemill-arm64</code> or <code>sparemill-x64</code> for jobs that need a specific architecture. A job requesting <code>sparemill-4cpu-8gib</code> gets 4 vCPUs and 8 GiB with the same architecture policy. Use <code>sparemill-arm64-4cpu-8gib</code> to also require ARM64. Labels without a size use the repository’s VM settings. Existing <code>local-ci-arm64</code> and <code>local-ci-x64</code> labels remain supported.</p></details>
 {{end}}
 <div class="row"><a href="/">Refresh status</a><a href="/updates">Software updates</a><form method="post" action="/quit"><button class="secondary">Quit Coordinator</button></form></div>
 {{end}}
@@ -294,7 +294,7 @@
   <h3 id="hosted-heading">GitHub-hosted fallback</h3>
   <label><input type="checkbox" name="hostedFallback" {{if .HostedFallback}}checked{{end}} aria-describedby="hosted-hint hosted-cost"> Allow new jobs to use GitHub-hosted Linux when local capacity is unavailable</label>
   <input type="hidden" name="hostedFallback" value="off">
-  <p id="hosted-hint">Keep <code>runs-on: sparemill</code> for local jobs. To opt in, grant your GitHub App or token <strong>Variables read and write</strong> for this repository. Choose a default architecture and defaults up to 2 vCPUs and 8192 MiB. Enable fallback, verify and save, then replace the <code>runs-on</code> line in each eligible job.</p>
+  <p id="hosted-hint">Keep <code>runs-on: sparemill</code> for local jobs. To opt in, grant your GitHub App or token <strong>Variables read and write</strong> for this repository. Choose a default architecture and defaults up to 2 vCPUs and 8192 MiB. With Auto Architecture, hosted jobs use x64. Enable fallback, verify and save, then replace the <code>runs-on</code> line in each eligible job.</p>
   <p id="hosted-cost" class="notice">GitHub may charge for hosted minutes. GitHub uses the last published value of <code>SPAREMILL_HOSTED</code> while Coordinator is offline. Already queued or running jobs keep their runner selection.</p>
   {{if .Hosted.Error}}<p class="error" role="alert">{{tr .Hosted.Error}}</p>{{end}}
   {{if .Hosted.Enabled}}
@@ -337,9 +337,9 @@
 
 <label>GitHub token<input type="password" name="token" autocomplete="off" {{if .Repo}}placeholder="Leave blank to keep your current token"{{else}}placeholder="Paste the token from GitHub"{{end}}></label>
 </details>
-<details><summary>Default architecture for jobs · {{if .DefaultArch}}{{.DefaultArch}}{{else}}Automatic recommendation{{end}}</summary>
-<p>Coordinator recommends and saves a repository default based on connected devices. Jobs using <code>runs-on: sparemill</code> wait for that architecture. {{if .RecommendedArch}}Current device recommendation: {{.RecommendedArch}}.{{end}}</p>
-<label>Repository default architecture<select name="defaultArch">{{if not .DefaultArch}}<option value="">Recommend and save from connected devices</option>{{end}}<option value="arm64" {{if eq .DefaultArch "arm64"}}selected{{end}}>ARM64</option><option value="x64" {{if eq .DefaultArch "x64"}}selected{{end}}>x64</option></select></label>
+<details><summary>Default architecture for jobs · {{if eq .DefaultArch "auto"}}Auto Architecture{{else if .DefaultArch}}{{.DefaultArch}}{{else}}Recommend once and save{{end}}</summary>
+<p id="architecture-hint">With Auto Architecture, each <code>runs-on: sparemill</code> job can run on the first available ARM64 or x64 device in the pool that meets its requirements. Choose ARM64 or x64 to wait for that architecture. Explicit labels always take priority.{{if and (not .DefaultArch) .RecommendedArch}} Current recommendation: {{.RecommendedArch}}.{{end}}</p>
+<label>Repository default architecture<select name="defaultArch" aria-describedby="architecture-hint">{{if not .DefaultArch}}<option value="">Recommend once and save from connected devices</option>{{end}}<option value="auto" {{if eq .DefaultArch "auto"}}selected{{end}}>Auto Architecture</option><option value="arm64" {{if eq .DefaultArch "arm64"}}selected{{end}}>ARM64</option><option value="x64" {{if eq .DefaultArch "x64"}}selected{{end}}>x64</option></select></label>
 </details>
 <details><summary>Default resources per job · {{.CPUs}} vCPU / {{.Memory}} MiB</summary>
 <div class="row"><label>vCPUs per job<input name="cpus" type="number" min="1" max="256" value="{{.CPUs}}" required></label>

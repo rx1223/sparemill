@@ -64,7 +64,7 @@ runs-on: ${{ vars.SPAREMILL_HOSTED == 'arm64' && 'ubuntu-24.04-arm' || vars.SPAR
 
 ## 查队列
 
-普通 job 使用 `runs-on: sparemill`，沿用仓库默认架构和 VM 规格。用 `status --json` 的 `default_arch` 核对默认架构。管理员手动指定时，在原有 configure 命令中加 `--default-arch arm64` 或 `--default-arch x64`。有明确原生架构要求时才选 `sparemill-arm64` 或 `sparemill-x64`。任务需要 4 vCPU 与 8 GiB 内存时写 `sparemill-4cpu-8gib`，同时要求 ARM64 时写 `sparemill-arm64-4cpu-8gib`。原有 `local-ci-arm64` 和 `local-ci-x64` 继续可用。
+普通 job 使用 `runs-on: sparemill`，沿用仓库的架构设置和 VM 规格。用 `status --json` 的 `default_arch` 核对默认架构。管理员明确选择后，在原有 configure 命令中加 `--default-arch auto`、`--default-arch arm64` 或 `--default-arch x64`。选择 auto 后，ARM64 和 x64 都能接未固定架构的任务，包括只指定规格的任务。先确认工具和镜像兼容两种架构，分配后从任务记录核对实际架构。有明确原生架构要求时才选 `sparemill-arm64` 或 `sparemill-x64`。任务需要 4 vCPU 与 8 GiB 内存时写 `sparemill-4cpu-8gib`，同时要求 ARM64 时写 `sparemill-arm64-4cpu-8gib`。原有 `local-ci-arm64` 和 `local-ci-x64` 继续可用。
 
 先检查 GitHub 连接状态及仓库的 Runner 池，确认哪些设备有权接单。运行 `queue --json`，按实际 job ID 或链接列出标签、架构、等待原因和本次队列采样时间 `observed_at`。用 `status --json` 读取仓库默认架构和 VM 规格。任务标签带规格时，以该 job 的 CPU 和内存要求为准，用 `devices --json` 核对设备状态、`last_seen`、架构和上报余量。只有近期上报 `available` 且 `capacity_known` 为真时，才将 CPU、内存与对应任务规格比较。员工已开启共享时仍可能在连接或等资源。设备状态未知时说明缺少近期观测，队列为空时说明本次采样未看到排队任务。即使规格匹配，也要等 GitHub 上报实际 runner 才能确认分配。
 

@@ -319,7 +319,7 @@ func (c *control) DesktopAction(ctx context.Context, action string, f map[string
 		if e != nil {
 			return nil, e
 		}
-		ready := readyPools(c.eligibleDevices(time.Now()), settings.CPUs, settings.MemoryMiB)
+		ready := readyPools(c.eligibleDevices(time.Now()), settings)
 		rows := make([]map[string]any, 0, len(review.Jobs))
 		for _, j := range review.Jobs {
 			row := workflowRow(j, settings.DefaultArch, ready)

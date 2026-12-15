@@ -33,7 +33,7 @@ func TestQueueActionMatchesObservedBlock(t *testing.T) {
 
 func TestWorkflowPageShowsCopyAndExactGitHubEditor(t *testing.T) {
 	host := deviceapi.DeviceSnapshot{Arch: "x64", State: "available", CapacityKnown: true, CPUs: 2, MemoryMiB: 4096}
-	ready := readyPools([]deviceapi.DeviceSnapshot{host}, 2, 3072)
+	ready := readyPools([]deviceapi.DeviceSnapshot{host}, coordinator.Settings{CPUs: 2, MemoryMiB: 3072})
 	job := coordinator.WorkflowJobPreview{Key: "test", Line: 9, Before: "    runs-on: ubuntu-latest", Prefix: "    runs-on: ", SourceArch: "x64"}
 	row := workflowRow(job, "arm64", ready)
 	if row.Suggested.Label != "sparemill" || row.Suggested.Arch != "arm64" || row.Suggested.Ready || len(row.Options) != 2 {
@@ -57,5 +57,36 @@ func TestWorkflowPageShowsCopyAndExactGitHubEditor(t *testing.T) {
 	job.PinnedArch = ""
 	if unset := workflowRow(job, "", ready); unset.Suggested.Arch != "" || unset.Suggested.Label != "sparemill" {
 		t.Fatal(unset)
+	}
+}
+
+func TestAutoWorkflowAndSmokeReadiness(t *testing.T) {
+	s := coordinator.Settings{DefaultArch: coordinator.AutoArch, CPUs: 2, MemoryMiB: 3072, Docker: true}
+	for _, arch := range []string{"x64", "arm64"} {
+		hosts := []deviceapi.DeviceSnapshot{{Arch: arch, State: "available", CPUs: 2, MemoryMiB: 3072, CapacityKnown: true}}
+		job := coordinator.WorkflowJobPreview{SourceArch: "x64"}
+		if workflowRow(job, s.DefaultArch, readyPools(hosts, s)).Suggested.Ready {
+			t.Fatal("reported a device without Docker as ready")
+		}
+		if _, err := smokePool("auto", hosts, s); err == nil {
+			t.Fatal("automatic smoke check ignored Docker requirement")
+		}
+		hosts[0].Docker = true
+		ready := readyPools(hosts, s)
+		row := workflowRow(job, s.DefaultArch, ready)
+		if row.Suggested != (poolOption{coordinator.AutoArch, "sparemill", true}) || len(row.Options) != 2 {
+			t.Fatalf("unexpected suggestion for %s: %+v", arch, row)
+		}
+		if pool, err := smokePool("auto", hosts, s); err != nil || pool != "sparemill" {
+			t.Fatalf("unexpected automatic smoke label %q: %v", pool, err)
+		}
+		job.PinnedArch = "arm64"
+		row = workflowRow(job, s.DefaultArch, ready)
+		if row.Suggested.Label != "sparemill-arm64" || row.Suggested.Ready != (arch == "arm64") || len(row.Options) != 0 {
+			t.Fatalf("pinned architecture lost: %+v", row)
+		}
+		if pool, err := smokePool("arm64", hosts, s); err != nil || pool != "local-ci-arm64" {
+			t.Fatalf("unexpected explicit smoke label %q: %v", pool, err)
+		}
 	}
 }

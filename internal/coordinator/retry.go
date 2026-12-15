@@ -21,6 +21,7 @@ type retryRecord struct {
 	Status, Detail                         string
 	InterruptedStep                        int
 	Generic                                bool `json:",omitempty"`
+	AutoArch                               bool `json:",omitempty"`
 }
 
 func (r retryRecord) holds() bool {
@@ -166,7 +167,12 @@ func (c *Coordinator) retryBlocksDevice(device, arch string) bool {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	for _, e := range h.entries {
-		if e.Retry.holds() && e.Evidence.Arch == arch && (device == "" || e.Evidence.DeviceID == device) {
+		if !e.Retry.holds() || (device != "" && e.Evidence.DeviceID != device) {
+			continue
+		}
+		// Generic Auto retries overlap both host architectures. Keep the
+		// interrupted device out even if it reports a different architecture.
+		if e.Retry.AutoArch || arch == AutoArch || e.Evidence.Arch == arch {
 			return true
 		}
 	}
@@ -339,11 +345,12 @@ func (c *Coordinator) processRetry(ctx context.Context, e historyEntry, devices 
 	c.claimMu.Lock()
 	defer c.claimMu.Unlock()
 	pool, _, _ := queueLabels(j.Labels)
-	if pool.Arch == "" && c.settings.DefaultArch != e.Evidence.Arch {
+	arch := cmp.Or(pool.Arch, c.settings.DefaultArch)
+	if !MatchesArch(arch, e.Evidence.Arch) {
 		return set("skipped", "仓库默认架构已更改，原任务需在核对架构后手动重跑。")
 	}
 	cpus, memory := pool.resources(c.settings.CPUs, c.settings.MemoryMiB)
-	if c.retryBlocksDevice("", e.Evidence.Arch) || !c.hasSpareHost(e, devices(c.clock()), cpus, memory) {
+	if c.retryBlocksDevice("", arch) || !c.hasSpareHost(e, devices(c.clock()), arch, cpus, memory) {
 		return set("waiting", "等待另一台已开启共享、架构匹配且资源足够的设备。")
 	}
 	branch, err := c.privateBranch(ctx, true)
@@ -373,11 +380,12 @@ func (c *Coordinator) processRetry(ctx context.Context, e historyEntry, devices 
 		}
 	}
 	// The pool may have changed while GitHub was verifying the run.
-	if !c.hasSpareHost(e, devices(c.clock()), cpus, memory) {
+	if !c.hasSpareHost(e, devices(c.clock()), arch, cpus, memory) {
 		return set("waiting", "等待另一台已开启共享、架构匹配且资源足够的设备。")
 	}
 	next := r.state("submitting", "已记录本次重试意图，正在向 GitHub 提交。")
 	next.Generic = pool.Arch == ""
+	next.AutoArch = arch == AutoArch
 	next.IssuedAt = c.clock().UTC()
 	saved, err := c.history.saveRetry(e, next)
 	if err != nil || !saved {
@@ -402,7 +410,7 @@ func (c *Coordinator) processRetry(ctx context.Context, e historyEntry, devices 
 	return err
 }
 
-func (c *Coordinator) hasSpareHost(e historyEntry, devices []deviceapi.DeviceSnapshot, cpus, memory int) bool {
+func (c *Coordinator) hasSpareHost(e historyEntry, devices []deviceapi.DeviceSnapshot, arch string, cpus, memory int) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	occupied := make(map[string]int)
@@ -415,7 +423,7 @@ func (c *Coordinator) hasSpareHost(e historyEntry, devices []deviceapi.DeviceSna
 		occupied[lease.Device]++
 	}
 	for _, d := range devices {
-		if d.ID == "" || d.ID == e.Evidence.DeviceID || d.Arch != e.Evidence.Arch || (c.settings.Docker && !d.Docker) {
+		if d.ID == "" || d.ID == e.Evidence.DeviceID || !MatchesArch(arch, d.Arch) || (c.settings.Docker && !d.Docker) {
 			continue
 		}
 		// Heartbeats already report remaining CPU and memory. Older Runners

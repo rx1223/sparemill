@@ -21,8 +21,8 @@
 {{if .Problem}}<p>{{tr .Problem}}</p><a href="{{$edit}}" target="_blank" rel="noreferrer">Review workflow on GitHub</a>
 {{else}}<p>Current configuration on line {{.Line}}</p><pre>{{.Before}}</pre>
 {{$job:=.}}
-<p>{{if .PinnedArch}}This workflow selects or checks for {{.PinnedArch}}. The suggested line keeps that architecture.{{else}}Use the repository default{{if .Suggested.Arch}} ({{.Suggested.Arch}}){{end}}.{{end}}
-{{if .Suggested.Arch}}{{if .Suggested.Ready}}A device is ready.{{else}}No available device currently meets the resource requirements.{{end}}{{if and .SourceArch (ne .SourceArch .Suggested.Arch)}} The original runner uses {{.SourceArch}}. Check that native dependencies and build outputs support {{.Suggested.Arch}}.{{end}}{{else}} The default architecture is pending. See <a href="/#repo-setup">repository settings</a>.{{end}}</p>
+<p>{{if .PinnedArch}}This workflow selects or checks for {{.PinnedArch}}. The suggested line keeps that architecture.{{else if eq .Suggested.Arch "auto"}}Auto Architecture can use ARM64 or x64. Check that native dependencies and build outputs support both.{{else}}Use the repository default{{if .Suggested.Arch}} ({{.Suggested.Arch}}){{end}}.{{end}}
+{{if .Suggested.Arch}}{{if .Suggested.Ready}}A device is ready.{{else}}No available device currently meets the resource requirements.{{end}}{{if and .SourceArch (ne .Suggested.Arch "auto") (ne .SourceArch .Suggested.Arch)}} The original runner uses {{.SourceArch}}. Check that native dependencies and build outputs support {{.Suggested.Arch}}.{{end}}{{else}} The default architecture is pending. See <a href="/#repo-setup">repository settings</a>.{{end}}</p>
 <pre>{{.Replacement .Suggested.Label}}</pre><button type="button" data-copy-line>Copy suggested line</button><span role="status"></span>
 {{if .Options}}<details><summary>This job needs a specific architecture</summary>
 {{range .Options}}<p><strong>{{.Arch}}</strong> · {{if .Ready}}A device is ready{{else}}No available device currently meets the requirements{{end}}</p>

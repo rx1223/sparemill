@@ -126,3 +126,43 @@ func TestLegacySettingsLearnFromHeartbeatAndKeepArchitectureAcrossRestart(t *tes
 	}
 	check("x64")
 }
+
+func TestAutoArchitecturePersistsPerRepository(t *testing.T) {
+	ctx := context.Background()
+	dir, _ := multiFixture(t, true)
+	h := openMulti(t, dir)
+	check := func(want string) {
+		t.Helper()
+		got := adminRequest(t, h.current(), "GET", "/cli/status", "", http.StatusOK)
+		if got["default_arch"] != want {
+			t.Fatalf("repository %s: got default_arch %q, want %q", got["repository"], got["default_arch"], want)
+		}
+	}
+	check("arm64")
+	fields := map[string]string{"repository": "org/first", "connection_id": "org/first", "cpus": "2", "memory_mib": "2048", "default_arch": "auto"}
+	_, err := h.DesktopAction(ctx, "configure", fields, "en")
+	requireOK(t, err)
+	check("auto")
+	// Saving unrelated fields from an older client must not re-pin the repo.
+	adminRequest(t, h.current(), "POST", "/cli/configure", `{"repository":"org/first","cpus":2,"memory_mib":2048}`, http.StatusOK)
+	requireOK(t, h.addWithPool(ctx, "org/first", "app", "", "org/second", "", allDevices))
+	check("")
+	requireOK(t, h.change("org/first", "switch"))
+	h.close()
+	h = openMulti(t, dir)
+	check("auto")
+	if got := h.current().MenuState().Label; !strings.Contains(got, "自动选择架构") {
+		t.Fatalf("unexpected menu label %q", got)
+	}
+	s := h.snapshot().find("org/first").Settings
+	if !s.AutoRetryRunnerLoss || s.HostedFallback || s.AuthMode != "app" || s.GitHubApp == nil {
+		t.Fatal("architecture change modified unrelated settings")
+	}
+	form := url.Values{"repository": {"org/first"}, "connection_id": {"org/first"}, "cpus": {"2"}, "memory": {"2048"}, "defaultArch": {"x64"}}
+	if w := runnerRequest(h, "POST", "/settings", form); w.Code != http.StatusSeeOther {
+		t.Fatalf("switch to x64: HTTP %d", w.Code)
+	}
+	check("x64")
+	adminRequest(t, h.current(), "POST", "/cli/configure", `{"repository":"org/first","cpus":2,"memory_mib":2048,"default_arch":"auto"}`, http.StatusOK)
+	check("auto")
+}

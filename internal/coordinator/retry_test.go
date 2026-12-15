@@ -409,9 +409,17 @@ func TestOutageRetryReleasesSourceAfterVerifiedTakeover(t *testing.T) {
 	f.finish("failure", "cancelled")
 	f.distinctHost()
 	f.tick()
+	f.verifyTakeover()
+}
+
+// A replacement must be identifiable both in local history and on GitHub.
+func (f *outageFixture) verifyTakeover() {
+	t := f.t
+	t.Helper()
 	f.runAttempt, f.runStatus = 2, "in_progress"
 	j := f.job()
 	ev := f.ev
+	ev.Arch = f.slots[0].Arch
 	ev.LeaseID, ev.RunnerID, ev.DeviceID = "e0000000000000000000000000000002", 18, "second"
 	j.ID, j.Attempt, j.RunnerID, j.RunnerName, j.Status = 42, 2, 18, "local-ci-"+ev.LeaseID, "in_progress"
 	f.c.history.observe([]githubWorkflowJob{j}, []deviceapi.LeaseEvidence{ev}, f.clock)
@@ -514,11 +522,72 @@ func TestGenericSizedRetryRequiresOriginalArchitectureAndCapacity(t *testing.T) 
 		t.Fatal("missing sized default-pool retry")
 	}
 	changed := f.c.settings
-	changed.DefaultArch = "x64"
-	if _, err := New(changed, f.dir); err == nil {
-		t.Fatal("allowed architecture change while generic retry was outstanding")
+	for _, arch := range []string{"x64", AutoArch} {
+		changed.DefaultArch = arch
+		if _, err := New(changed, f.dir); err == nil {
+			t.Fatalf("allowed change to %s while generic retry was outstanding", arch)
+		}
 	}
 	if _, err := New(f.c.settings, f.dir); err != nil {
 		t.Fatal("normal restart blocked", err)
+	}
+}
+
+func TestAutoArchitectureRetry(t *testing.T) {
+	for _, tc := range []struct{ name, label, step string }{
+		{"generic", "sparemill", "cancelled"},
+		{"sized", "sparemill-4cpu-8gib", "cancelled"},
+		{"pinned", "sparemill-arm64", "cancelled"},
+		{"test-failure", "sparemill", "failure"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newOutage(t, true)
+			f.label = tc.label
+			f.c.SetDefaultArch(AutoArch)
+			f.reap(false)
+			f.finish("failure", tc.step)
+			f.distinctHost()
+			f.slots[0].Arch = "x64"
+			f.tick()
+			if tc.step == "failure" {
+				if f.posts != 0 || f.entry().Retry.Status != "skipped" {
+					t.Fatal("retried a failed test", f.entry().Retry)
+				}
+				return
+			}
+			if tc.name == "sized" || tc.name == "pinned" {
+				if f.posts != 0 || f.entry().Retry.Status != "waiting" {
+					t.Fatal("accepted incompatible x64 host", f.entry().Retry)
+				}
+				if tc.name == "sized" {
+					f.slots[0].CPUs, f.slots[0].MemoryMiB = 4, 8192
+				} else {
+					f.slots[0].Arch = "arm64"
+				}
+				f.tick()
+			}
+			auto := tc.name != "pinned"
+			if r := f.entry().Retry; f.posts != 1 || r.Status != "submitted" || r.AutoArch != auto || r.Generic != auto {
+				t.Fatalf("posts=%d retry=%+v", f.posts, r)
+			}
+			if auto {
+				changed := f.c.settings
+				changed.DefaultArch = "arm64"
+				if _, err := New(changed, f.dir); err == nil {
+					t.Fatal("changed policy with an Auto retry outstanding")
+				}
+			}
+			reopened, err := New(f.c.settings, f.dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reopened.clock, reopened.api.client.Transport = f.c.clock, f.c.api.client.Transport
+			f.c = reopened
+			f.tick()
+			if f.posts != 1 || !f.c.retryBlocksDevice("first", "arm64") || f.c.retryBlocksDevice("first", "x64") != auto || f.c.retryBlocksDevice("second", f.slots[0].Arch) {
+				t.Fatal("retry duplicated or source-device exclusion lost after restart")
+			}
+			f.verifyTakeover()
+		})
 	}
 }

@@ -23,9 +23,18 @@ func (f monitorTransport) RoundTrip(r *http.Request) (*http.Response, error) { r
 // names the JIT registration, GitHub supplies its numeric ID to the actual job.
 // Test the join via both HTTP interfaces, with no GitHub account or VM needed.
 func TestMonitorProvesDispatchedJobUsingDeviceDeletionReceipt(t *testing.T) {
+	t.Run("legacy", func(t *testing.T) {
+		testSmokeDispatch(t, "", "local-ci-arm64", "arm64")
+	})
+	t.Run("auto with ARM64 reporting first and x64 claiming", func(t *testing.T) {
+		testSmokeDispatch(t, coordinator.AutoArch, "sparemill", "x64")
+	})
+}
+
+func testSmokeDispatch(t *testing.T, policy, pool, claimArch string) {
 	ctx := context.Background()
 	dir := t.TempDir()
-	settings := coordinator.Settings{Repository: "example/build", GitHubToken: "test-only", CPUs: 2, MemoryMiB: 2048}
+	settings := coordinator.Settings{Repository: "example/build", GitHubToken: "test-only", CPUs: 2, MemoryMiB: 2048, DefaultArch: policy}
 	open := func() *control {
 		t.Helper()
 		e, err := coordinator.New(settings, dir)
@@ -67,7 +76,7 @@ func TestMonitorProvesDispatchedJobUsingDeviceDeletionReceipt(t *testing.T) {
 		}
 		job := map[string]any{
 			"id": jobID, "run_id": runID, "status": status, "conclusion": conclusion, "name": "smoke",
-			"labels": []string{"local-ci-arm64"}, "steps": []map[string]string{
+			"labels": []string{pool}, "steps": []map[string]string{
 				{"name": "Check the guest", "status": status, "conclusion": conclusion},
 				{"name": "Build and test a Python module", "status": status, "conclusion": conclusion},
 			},
@@ -85,7 +94,7 @@ func TestMonitorProvesDispatchedJobUsingDeviceDeletionReceipt(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&params); err != nil {
 				return nil, err
 			}
-			if params.Inputs["pool"] != "local-ci-arm64" || params.Inputs["check_id"] == "" {
+			if params.Inputs["pool"] != pool || params.Inputs["check_id"] == "" {
 				return nil, fmt.Errorf("invalid smoke dispatch")
 			}
 			dispatches++
@@ -118,18 +127,18 @@ func TestMonitorProvesDispatchedJobUsingDeviceDeletionReceipt(t *testing.T) {
 		return w.Result(), nil
 	})
 
-	device, err := deviceapi.NewClient(workerURL, "")
-	if err != nil {
-		t.Fatal(err)
+	pair := func(name string) *deviceapi.Client {
+		t.Helper()
+		client, err := deviceapi.NewClient(workerURL, "")
+		requireOK(t, err)
+		token, err := client.Pair(ctx, name, testPairingCode(t, app.reg))
+		requireOK(t, err)
+		device, err := deviceapi.NewClient(workerURL, token)
+		requireOK(t, err)
+		return device
 	}
-	token, err := device.Pair(ctx, "Design laptop", testPairingCode(t, app.reg))
-	if err != nil {
-		t.Fatal(err)
-	}
-	device, err = deviceapi.NewClient(workerURL, token)
-	if err != nil {
-		t.Fatal(err)
-	}
+	const firstDevice = "Design laptop"
+	device := pair(firstDevice)
 	if err := device.Heartbeat(ctx, protocol.Heartbeat{State: "available", CapacityKnown: true, Offer: protocol.Offer{CPUs: 4, MemoryMiB: 4096, Arch: "arm64"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -137,9 +146,17 @@ func TestMonitorProvesDispatchedJobUsingDeviceDeletionReceipt(t *testing.T) {
 	if w.Code != http.StatusSeeOther || dispatches != 1 {
 		t.Fatalf("dispatch: status=%d calls=%d %s", w.Code, dispatches, w.Body.String())
 	}
-	lease, err := device.Claim(ctx, 4, 4096, "arm64")
+	claimant := firstDevice
+	if claimArch != "arm64" {
+		claimant = "Intel desktop"
+		device = pair(claimant)
+	}
+	lease, err := device.Claim(ctx, 4, 4096, claimArch)
 	if err != nil || lease == nil || lease.RunnerID != runnerID || runnerName != "local-ci-"+lease.ID {
 		t.Fatalf("invalid job -> lease join: err=%v validLease=%t", err, lease != nil)
+	}
+	if ev, ok := app.reg.Evidence(lease.ID); !ok || ev.Arch != claimArch || ev.DeviceName != claimant {
+		t.Fatalf("lease recorded for %q on %q, want %q on %q", ev.DeviceName, ev.Arch, claimant, claimArch)
 	}
 	if err := device.Renew(ctx, lease.ID); err != nil {
 		t.Fatal(err)
@@ -165,7 +182,7 @@ func TestMonitorProvesDispatchedJobUsingDeviceDeletionReceipt(t *testing.T) {
 		t.Fatal(err)
 	}
 	complete := monitor()
-	for _, want := range []string{"全程通过", "Design laptop", "/actions/runs/741/job/3287"} {
+	for _, want := range []string{"全程通过", claimant, "/actions/runs/741/job/3287"} {
 		if !strings.Contains(complete, want) {
 			t.Errorf("completed monitor missing %q: %s", want, complete)
 		}
