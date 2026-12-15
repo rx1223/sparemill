@@ -4,13 +4,22 @@
 
 **Run GitHub Actions on the spare capacity of your team’s work computers.** Employees choose how much CPU and memory to share and when to pause. A self-hosted **Coordinator** assigns jobs from trusted private repositories to paired devices. Each **Runner** creates a fresh Ubuntu 24.04 VM per job and deletes it along with its disk afterward.
 
-## Mac quick start · 1:04
+## Mac quick start · 1:20
 
-[Download the apps](#downloads) · Already have an invitation? Skip to **0:28** to pair your Mac and set resource limits.
+[Download the apps](#downloads) · [I have a team invitation](#share-a-computer) · [I manage CI](#set-up-the-coordinator)
 
-https://github.com/user-attachments/assets/4dd38f8c-459d-40d6-ba81-1f62ed242afa
+[![Watch SpareMill take a GitHub Actions job from a private repository to a temporary VM on a Mac](docs/videos/SpareMill-Quickstart-En.jpg)](docs/videos/SpareMill-Quickstart-En.mp4?raw=1)
 
-**0:04** Connect GitHub and select a pool · **0:19** Invite a Mac · **0:44** Run a job · **0:52** Watch the job and cleanup
+[Open the English video · MP4, 9.5 MB](docs/videos/SpareMill-Quickstart-En.mp4?raw=1)
+
+| Start here | What you'll see |
+| --- | --- |
+| **0:04 · Administrator** | Connect GitHub, choose a repository and Runner Pool, then invite a Mac. |
+| **0:32 · Employee** | Paste the invitation, check the host and decide how much to share. |
+| **0:48 · First job** | Add `runs-on: sparemill`, watch the job finish and see the VM disappear. |
+| **1:02 · Troubleshooting** | Check free disk space and see how optional Smart Fallback routes the remaining work. |
+
+The video previews this branch with sample data. GitHub approval and routing are illustrated. [Downloads](#downloads) are still **v0.19.0**. On that version, expand **Advanced** for existing App keys or tokens. The new capacity estimates, readiness counts and menu shortcuts are in the preview.
 
 <details>
 <summary>Copy the workflow from the video</summary>
@@ -66,6 +75,7 @@ Open **Software Updates → Check for Updates** in either app. You can check bef
 - **Update schedule.** Enabling checks runs one immediately. Later launches wait 15–120 seconds, then checks run about every 6–6½ hours. **Software Updates** shows the next check in local time. If the service limits requests, the app waits for the server’s deadline and adds a short random delay. Without a deadline it gradually increases the wait. Restarting preserves the wait. With automatic checks off, the app shows when you can check again and leaves the retry to you.
 - **v0.17.0 and earlier.** Once an update is ready, let active jobs finish. Quit from the menu bar and reopen the app from Applications once to complete the upgrade. Closing the window leaves the app running. On reopening, the app waits for the old background service to become idle before switching versions. If you were sharing before the upgrade, choose **Start Sharing** to resume.
 - **Smart updates from v0.18.0 onward.** After a manual or automatic check verifies an update, an idle app restarts automatically. A busy Runner stops accepting new jobs on this computer. Coordinator stops assigning new jobs across all its repositories. Each app waits for its active jobs and VM cleanup to finish before restarting.
+- **In the Mac preview**, an unsaved resource or repository draft also delays automatic restart, even if the window is closed. Save or revert your changes to resume the idle check.
 - **Postpone a restart.** In **Software Updates**, choose **Postpone Restart** to allow new jobs again. When convenient, choose **Restart When Idle**. This affects only the current update. If you quit manually, the staged update can install on exit. Reopen the app yourself.
 - **After a successful automatic restart**, sharing resumes if it was on. Paused devices stay paused, and timers keep their original deadlines. Pairings, resource limits and repository settings are preserved.
 
@@ -76,6 +86,18 @@ Confirm **Installed version** in **Software Updates**. Update Multipass separate
 1. **Install Runner.** On macOS 14 or later, use the employee installer for Apple Silicon or Intel. It includes Multipass, the service that creates the VMs, and asks for administrator approval. Open **SpareMill Runner** from Applications. On Linux, extract the package for your architecture and open `start-runner`. Linux hosts need Multipass and hardware virtualization.
 2. **Join your team.** Connect to the company network or VPN. Paste the entire invitation from your administrator and check the displayed host. Choose **Pair and start sharing** to take jobs, or **Pair only** to start later.
 3. **Pause whenever you need the computer.** In the Mac app choose **Pause sharing** and select a duration. In the browser panel choose **Pause new jobs**. A running job finishes and its VM is removed. Closing the panel leaves Runner sharing in the background. Quitting Runner interrupts current work. A timed pause survives a restart. A manual pause lasts until you resume.
+
+**On the preview Mac app**, choose **Paste invitation** in **Team Connections**. If your team is offline after you reconnect to the VPN, click **Check connections**. To adjust what you keep for yourself, open **Resources & Schedule** and select **Save changes**. You can switch pages without losing the draft. For a short break, choose **Pause for 15 minutes** from the menu bar.
+
+### Why can't another VM start?
+
+Check **Overview → Local capacity** in the Mac preview. **Additional VMs** estimates how many more 2 vCPU, 3 GiB jobs could fit under the saved limits. Actual requests vary. Power, idle time and sharing hours also affect when Runner accepts work.
+
+| VMs already on this Mac, including setup and cleanup | 0 | 1 | 2 | 3 |
+| --- | ---: | ---: | ---: | ---: |
+| Free space needed on the Multipass volume to start one more | 25 GiB | 45 GiB | 65 GiB | 85 GiB |
+
+For example, two VMs are active and you still have 2 CPU cores and 11.5 GiB of memory to share. With 40 GiB of free space, the third VM needs another 25 GiB. Runner allows for each VM disk to grow to 20 GiB and reserves 5 GiB for the host. It checks again automatically as jobs finish. You can also choose **Show Storage Settings…** to review disk usage.
 
 ### Pause, change teams or disconnect
 
@@ -111,7 +133,7 @@ Open **Team Connections** on Mac or **Team connections** in the browser. One Run
 | Coordinator | Check Workflow… / Run Test | 检查工作流… / 运行验收 |
 | Both | Software Updates / Check for Updates | 软件更新 / 检查更新 |
 
-![Runner’s Join a team panel with a masked invitation, a Coordinator host preview and two pairing options](docs/images/runner-invitation.png)
+![Runner’s Team Connections panel with a masked invitation, a Coordinator host preview and two pairing options](docs/images/runner-invitation.png)
 
 *The invitation preview shows which Coordinator this computer will join.*
 
@@ -124,7 +146,7 @@ Open **Team Connections** on Mac or **Team connections** in the browser. One Run
 
 Open **Resources & Schedule** on Mac to change your limits. Save new CPU and memory reservations while a job runs. The next job uses the new limits and the current VM keeps its assigned size. Runner reserves about half the logical CPUs and memory for the employee by default, plus 512 MiB per VM for virtualization overhead. Reserving 10 GiB on a 16 GiB host leaves up to 5.5 GiB for a VM. Runner lowers the offer when less memory is available. The vCPU limit sets how many virtual CPUs the job’s VM can use. Foreground apps and the VM share the physical processors.
 
-Enable **Only accept new jobs on external power** to keep a laptop from picking up work on battery. Runner checks for 25 GiB free for the first VM on the Multipass volume. The threshold increases by 20 GiB per active VM to allow sparse disks to grow. While sharing is enabled it retries once conditions recover. You can also require 15 minutes of inactivity and select a daily or weekday time window. Times are local to the device. For overnight windows the start day counts. macOS measures time since input. Linux uses the active local graphical session’s idle report and waits if that signal is unavailable. Returning to the computer stops new admissions while the current job finishes.
+Enable **Only accept new jobs on external power** to keep a laptop from picking up work on battery. You can also require 15 minutes of inactivity and select a daily or weekday time window. Times are local to the device. For overnight windows the start day counts. macOS measures time since input. Linux uses the active local graphical session’s idle report and waits if that signal is unavailable. Returning to the computer stops new admissions while the current job finishes.
 
 The Mac installer bundles Multipass 1.17.2, can install offline and reuses an existing complete Multipass installation. The first job needs network access for the Ubuntu image and dependencies. The standalone Runner ZIP and Linux package offer an official Multipass download link if the runtime is missing. The employee’s usual account needs permission to access the local service. [Multipass account authentication](https://canonical.com/multipass/docs/latest/explanation/authentication/)
 
@@ -138,6 +160,8 @@ If you received an address and a code separately, enter the address under **Conn
 2. **Choose private repositories.** Use [Repositories](#manage-multiple-repositories) to add the private repositories you approved for the App. A PAT connects one repository. Verify each repository's VM settings. The initial defaults are 2 vCPUs and 3072 MiB.
 3. **Invite your team.** On Mac, choose **Devices & Invitations → Invite Devices…**. In the browser panel, open **Invite employee devices**. Enter the HTTPS address of the device API on your company network or VPN. If your team uses Tailscale, you can detect an existing Serve address or set up Serve here. Enter a count (1–50) or one recipient per line. Send each person their own invitation privately. Each invitation works once and expires after ten minutes. Pending invitations keep their original expiry after a restart. You can reissue or revoke them individually and revoke paired devices independently.
 4. **Allow devices to accept work.** [Assign a Runner Pool](#assign-runner-pools). Newly connected repositories default to **No devices**. Existing repositories retain access to **All devices** on upgrade.
+
+**Check readiness in the Mac preview.** Select the repository, then open **Overview → Ready for job defaults**. This counts devices in the assigned pool that can accept the default job size. One device may run several VMs. If the count is zero, check the reason under the count and open **Devices & Invitations**. Use **Jobs** to search by workflow, device, job ID or outcome. Save repository changes with **Verify and Save** before switching.
 
 <details>
 <summary>Set up a network route or test both apps on one computer</summary>
@@ -158,7 +182,7 @@ On Mac, choose **Devices & Invitations → Invite Devices… → This Mac** to g
 
 Each GitHub connection represents an App installation or one repository’s PAT. Repositories have individual queues, settings and device access.
 
-1. **Add an App for each account or team.** In **GitHub Connections**, use **Connect with GitHub** or **Advanced → Connect Existing GitHub App…**. Each connection covers one installation and requires no PAT. Click **Verify Connection** to check access. Pausing a GitHub connection stops new jobs for all its repositories. Disconnecting it removes those repositories locally after running jobs and cleanup finish. Device pairings and permissions on GitHub stay in place.
+1. **Add an App for each account or team.** In **GitHub Connections**, use **Connect with GitHub** or **Connect Existing GitHub App…**. Each connection covers one installation and requires no PAT. Click **Verify Connection** to check access. Pausing a GitHub connection stops new jobs for all its repositories. Disconnecting it removes those repositories locally after running jobs and cleanup finish. Device pairings and permissions on GitHub stay in place.
 2. **Choose repositories.** On Mac, open **Repositories → Add Repositories…** and select the GitHub connection. In the browser, expand **Add repositories** under the App name and click **List authorized private repositories**. Choose the trusted private repositories to enable and their Runner Pool. Coordinator checks the whole selection before adding it. If a repository is missing, review the App installation with its owner on GitHub and refresh the list.
 3. **Manage one repository.** **Switch** changes the shared selection for settings, queue, job history, smoke tests and CLI commands. Other repositories continue to run. Use **Pause**, **Resume** or **Disconnect…** beside a repository to affect that repository only.
 
@@ -190,7 +214,7 @@ If your team already installed an App, you can connect it without a PAT, a brows
 
 Have the App owner [generate a private key](https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/managing-private-keys-for-github-apps) and deliver it through your organization's secret manager. Installing the App on a repository alone does not let someone generate a key. The original PEM file stays where you selected it. After import, Coordinator requests a separate token for each selected repository, with CI permissions and at most read access to Contents.
 
-1. In **GitHub Connections → Advanced**, choose **Connect Existing GitHub App…**. Enter the numeric **App ID** or the **Client ID** from the App’s settings.
+1. In **GitHub Connections**, choose **Connect Existing GitHub App…**. Enter the numeric **App ID** or the **Client ID** from the App’s settings.
 2. Choose the private key file (UTF-8 PEM, up to 32 KiB) and click **Check Installations**. Coordinator checks the App and lists installations without saving the key.
 3. Confirm the App and select the intended owner. Suspended installations cannot connect. Choose **Connect**. To enable another installation, add a separate connection.
 4. [Add private repositories](#manage-multiple-repositories) and [assign a Runner Pool](#assign-runner-pools). Importing an installation leaves its repositories inactive until you select them.
@@ -213,7 +237,7 @@ For the CLI, [set the `coord` path](#find-the-cli-and-skills) and supply the PEM
 
 ### Connect with a PAT
 
-On Mac, choose **GitHub Connections → Advanced → Add Personal Access Token…**, enter one private repository and use **Create token on GitHub**. Paste the token, select a Runner Pool and click **Verify and Connect**. Each PAT belongs to one repository.
+On Mac, choose **GitHub Connections → Add Personal Access Token…**, enter one private repository and use **Create token on GitHub**. Paste the token, select a Runner Pool and click **Verify and Connect**. Each PAT belongs to one repository.
 
 1. In the browser, follow **Connect with a personal access token** for the first repository. Expand **Personal access token (PAT)** in the repository settings. Choose the link for daily jobs only (**Actions** read) or for jobs, smoke tests and automatic retries (**Actions** read/write). Both links prefill the owner and **Administration** read/write for registering temporary runners.
 2. On GitHub, confirm **Resource owner**, choose **Only select repositories** and select just the private repository you entered. Check the expiration and click **Generate token**. If GitHub shows **Pending**, ask your organization administrator for approval.
@@ -485,6 +509,8 @@ mkdir -p dist
 go build -o dist/sparemill-coordinator ./cmd/coordinator
 go build -o dist/sparemill-runner ./cmd/runner
 ```
+
+On macOS, run [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) to check invitation handling, settings conflicts, repository switching and restart decisions. The checks use sample data and leave installed apps alone.
 
 Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.19.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.19.0).
 

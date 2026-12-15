@@ -22,7 +22,7 @@ description: 用余力管理端（SpareMill Coordinator）管理 GitHub 连接�
 
 ## 连接已有 GitHub App 或更换私钥
 
-- 可在「GitHub 连接 → 高级 → 连接已有 GitHub App…」填写 App ID 或 Client ID，选择 PEM 文件。请确认目标账号和安装实例。请使用仅包含所需权限的专用 App。安装实例需授权至少一个可用私库，提供 Actions 和 Administration 读写权限，预览工作流时可加 Contents 只读权限。私钥可为所有安装实例授权，请只在可信管理端使用。
+- 可在「GitHub 连接 → 连接已有 GitHub App…」填写 App ID 或 Client ID，选择 PEM 文件。请确认目标账号和安装实例。请使用仅包含所需权限的专用 App。安装实例需授权至少一个可用私库，提供 Actions 和 Administration 读写权限，预览工作流时可加 Contents 只读权限。私钥可为所有安装实例授权，请只在可信管理端使用。
 - 请管理员在本机选取文件，也可将私密文件或获授权的凭据工具输出直接送入 `github inspect --identifier APP_OR_CLIENT_ID --pem-stdin --json`。仅接受 UTF-8 编码、不超过 32 KiB 的 PEM 文件。不要把私钥放入聊天、日志、命令参数或输出中。检查只返回 App 信息和安装列表，不保存私钥。核对所有者和安装 ID，跳过已暂停的实例。
 - 使用同一安全输入方式，执行 `github import --identifier APP_OR_CLIENT_ID --installation-id INSTALLATION_ID --pem-stdin`。一个安装实例对应一条连接，无需 PAT 或浏览器登录。通过状态核对 `github_connections[].id` 和 `key_storage`。按授权范围另行添加仓库及设备。
 - 新私钥在 Mac 上存入钥匙串，在 Linux 上存入仅当前用户可读写的文件。Mac 钥匙串不可用时需先解决访问问题。用户要求把旧文件迁移至 Mac 钥匙串时，先检查 `keychain_available`，再执行 `github secure-key --id GITHUB_ID`。更换私钥时，等该连接的所有任务结束。若断开时旧私钥失效阻碍清理，仍可更换。用 `github replace-key --id GITHUB_ID --pem-stdin` 并验证结果。变更只影响本机的指定连接，其他安装实例可能仍在使用旧私钥，GitHub 端的撤销需另行决定。

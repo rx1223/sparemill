@@ -32,6 +32,7 @@ One Runner can connect to multiple teams. Each Coordinator administrator selects
 
 - One job runs at a time by default. If the employee requests more, keep their current reservations and add `--max-runners 2` to `reserve` for two concurrent VMs. The limit is 1–4 across all teams. Reducing it lets existing jobs finish. Omitting the flag preserves the setting. Available CPU, memory and disk may limit concurrency further.
 - In `status --json`, verify `max_runners`. Report `local_activity.running_count` and `local_activity.elapsed_seconds` for the oldest live Runner. A VM can still be preparing or cleaning up when the count is zero. Report remaining capacity once for the whole computer.
+- On Mac, if `vm_capacity` is present, describe `additional` as a hardware estimate at `example_cpu` and `example_memory_mib`, never a guaranteed job count. For a disk limit, compare `disk_free_mib` with `disk_required_gib` for the next VM only when `disk_known` is true. Do not delete files.
 - Docker builds use rootless Docker inside the disposable VM. No host Docker installation is needed. GitHub cache recipes, optional paid routing and job estimates are managed through Coordinator. Do not infer job details or cloud charges from local activity.
 
 ## Start, pause, and check sharing
