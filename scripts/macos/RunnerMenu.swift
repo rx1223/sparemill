@@ -22,6 +22,8 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var bridgeInput: FileHandle?
     private var bridgeEnded = false
     private var quitting = false
+    private var activeWork = 0
+    private var confirmingQuit = false
     private var receivedState = false
     private var language = "en"
     private lazy var model = NativePanelModel(role: role) { [weak self] command, fields in
@@ -135,18 +137,42 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel?.window.title = appName
         }
         let disconnected = state["disconnected"] as? Bool == true
+        model.receive(state)
+        if !disconnected {
+            activeWork = state["active_work"] as? Int ?? 0
+        }
         status.title = disconnected ? model.t("Reconnecting…", "正在重新连接…") : (state["label"] as? String ?? appName)
         if disconnected, quitting, state["command"] as? String == "quit" {
             quitting = false
             NSApp.reply(toApplicationShouldTerminate: false)
         }
         detail.title = state["service_notice"] as? String ?? state["detail"] as? String ?? ""
+        if !disconnected && state["service_notice"] == nil && state["update_ready"] as? Bool != true {
+            #if SPAREMILL_RUNNER
+            if activeWork > 0 {
+                switch state["offer_state"] as? String {
+                case "waiting_for_disk": detail.title = model.t("More VMs need free space. Open Local activity for details.", "磁盘空间不足，无法再开虚拟机。查看「本机运行状态」。")
+                case "waiting_for_schedule": detail.title = model.t("Current jobs continue outside sharing hours.", "当前不在共享时段，已有任务会继续完成。")
+                case "waiting_for_idle": detail.title = model.t("Waiting for this Mac to be idle before taking more jobs.", "本机空闲后才会继续接单。")
+                case "waiting_for_power": detail.title = model.t("Plug in to accept more jobs.", "接通电源后才能继续接单。")
+                default: break
+                }
+            }
+            #endif
+        }
         detail.isHidden = detail.title.isEmpty
+        statusItem?.button?.toolTip = [appName, status.title, detail.title].filter { !$0.isEmpty }.joined(separator: "\n")
+        #if !SPAREMILL_RUNNER
+        if let button = statusItem?.button, button.image != nil {
+            button.imagePosition = activeWork > 0 && !disconnected ? .imageLeading : .imageOnly
+            button.title = activeWork > 0 && !disconnected ? String(activeWork) : ""
+        }
+        #endif
         actions["start"]?.isEnabled = (state["can_start"] as? Bool) == true
         actions["pause"]?.isEnabled = (state["can_pause"] as? Bool) == true
+        actions["pause-short"]?.isEnabled = (state["can_set_timer"] as? Bool) == true
         actions["pause-hour"]?.isEnabled = (state["can_set_timer"] as? Bool) == true
         actions["pause-tomorrow"]?.isEnabled = (state["can_set_timer"] as? Bool) == true
-        model.receive(state)
         #if SPAREMILL_RUNNER
         localActivity = disconnected ? nil : LocalRunnerActivity(state["local_activity"])
         // Lightweight menu responses do not carry a full overview snapshot.
@@ -155,6 +181,19 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         updateActivity()
         #endif
+        if state["update_ready"] as? Bool == true,
+           let command = state["command"] as? String, ["refresh", "status", "update-resume"].contains(command),
+           state["service_version"] as? String == model.version, !quitting, !confirmingQuit,
+           panel?.window.attachedSheet == nil {
+            model.confirmRestartIfIdle(hidden: panel?.window.isVisible != true)
+        }
+        if model.busy {
+            for key in ["start", "pause", "pause-short", "pause-hour", "pause-tomorrow"] { actions[key]?.isEnabled = false }
+        }
+        if !model.errorMessage.isEmpty, panel?.window.isVisible != true,
+           let command = state["command"] as? String, ["start", "pause"].contains(command) {
+            showPanel(.overview)
+        }
     }
 
     private func showPanel(_ section: NativeSection? = nil) {
@@ -187,6 +226,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if isRunner {
             action("start", "开始或恢复共享", "Start or resume sharing")
+            action("pause-short", "暂停 15 分钟", "Pause for 15 minutes")
             action("pause-hour", "暂停 1 小时", "Pause for one hour")
             action("pause-tomorrow", "暂停到明早 9 点", "Pause until 9 AM tomorrow")
             action("pause", "暂停到手动恢复", "Pause until I resume")
@@ -200,8 +240,12 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             action("github", "GitHub 连接…", "GitHub Connections…")
             action("settings", "仓库…", "Repositories…")
             action("pools", "Runner 池…", "Runner Pools…")
+            action("devices", "设备与邀请…", "Devices & Invitations…")
         }
+        menu.addItem(.separator())
+        action("general", "通用设置…", "General settings…")
         action("updates", "软件更新…", "Software updates…")
+        action("help", "上手指南", "Quick start guide")
         action("open", "打开" + name, "Open " + name)
         menu.addItem(.separator())
         action("quit", "退出" + name, "Quit " + name)
@@ -236,6 +280,8 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         app.addItem(.separator())
         app.addItem(withTitle: chinese ? "退出" + appName : "Quit " + appName, action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         let file = submenu(chinese ? "文件" : "File")
+        let open = file.addItem(withTitle: chinese ? "显示主窗口" : "Show Main Window", action: #selector(showMain), keyEquivalent: "0")
+        open.target = self
         file.addItem(withTitle: chinese ? "关闭窗口" : "Close Window", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         let edit = submenu(chinese ? "编辑" : "Edit")
         edit.addItem(withTitle: chinese ? "撤销" : "Undo", action: Selector(("undo:")), keyEquivalent: "z")
@@ -245,6 +291,9 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                         ("v", "Paste", "粘贴", "paste:"), ("a", "Select All", "全选", "selectAll:")] {
             edit.addItem(withTitle: chinese ? zh : en, action: Selector(selector), keyEquivalent: key)
         }
+        let help = submenu(chinese ? "帮助" : "Help")
+        let guide = help.addItem(withTitle: chinese ? "余力上手指南" : "SpareMill Quick Start", action: #selector(showGuide), keyEquivalent: "?")
+        guide.target = self
         NSApp.mainMenu = bar
     }
 
@@ -307,6 +356,31 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if bridgeEnded || bridgeInput == nil { return .terminateNow }
+        if confirmingQuit { return .terminateCancel }
+        if model.preparingRestart { return .terminateCancel }
+        let unsaved = model.hasUnsavedEdits
+        if !quitting && (activeWork > 0 || unsaved || model.performingAction) {
+            confirmingQuit = true
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = model.t("Quit ", "退出") + appName + model.t("?", "？")
+            var lines: [String] = []
+            if activeWork > 0 {
+                lines.append(role == "runner"
+                    ? model.t("Quitting can interrupt work on this Mac. To finish current jobs, pause sharing and close the window instead.",
+                              "退出可能中断本机任务。若要让当前任务跑完，请先暂停共享，再关闭窗口。")
+                    : model.t("Paired devices still have active work. Quitting may interrupt their jobs or cleanup. Close the window to keep the service running.",
+                              "已配对的设备仍有任务，退出可能中断运行或回收。关闭窗口即可保持后台服务运行。"))
+            }
+            if unsaved { lines.append(model.t("Unsaved changes will be lost.", "未保存的修改会丢失。")) }
+            if model.performingAction { lines.append(model.t("An action is still in progress.", "还有操作正在进行。")) }
+            alert.informativeText = lines.joined(separator: "\n")
+            alert.addButton(withTitle: model.t("Keep Running", "继续运行"))
+            alert.addButton(withTitle: model.t("Quit Anyway", "仍要退出")).hasDestructiveAction = true
+            let response = alert.runModal()
+            confirmingQuit = false
+            if response != .alertSecondButtonReturn { return .terminateCancel }
+        }
         if !quitting {
             quitting = true
             send("quit")
@@ -322,6 +396,9 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "quit": NSApp.terminate(nil)
         case "open": showPanel()
         case "connections": showPanel(.connection)
+        case "devices": showPanel(.devices)
+        case "general": showSettings()
+        case "help": showGuide()
         case "resources": showPanel(.resources)
         case "github": showPanel(.github)
         case "pools": showPanel(.pools)
@@ -331,22 +408,30 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "updates": showPanel(.updates)
         case "start": model.perform("start")
         case "pause": model.perform("pause")
+        case "pause-short": model.perform("pause", ["for": "15m"])
         case "pause-hour": model.perform("pause", ["for": "1h"])
         case "pause-tomorrow": model.perform("pause", ["until": "tomorrow"])
         default: break
         }
     }
 
+    @objc private func showMain() { showPanel() }
+    @objc private func showGuide() { NSWorkspace.shared.open(model.guideURL) }
     @objc private func showSettings() { showPanel(.general) }
 
     private let writer = DispatchQueue(label: "dev.sparemill.desktop.commands")
 
     private func sendCommand(_ command: String, _ fields: [String: String]) {
+        var fields = fields
+        if ["refresh", "status", "update-resume"].contains(command),
+           model.hasUnsavedEdits || panel?.window.attachedSheet != nil {
+            fields["editing"] = "true"
+        }
         guard let data = try? JSONSerialization.data(withJSONObject: ["command": command, "fields": fields]) else { return }
         writeLine(data)
     }
 
-    private func send(_ action: String) { writeLine(Data(action.utf8)) }
+    private func send(_ action: String) { sendCommand(action, [:]) }
 
     private func writeLine(_ data: Data) {
         guard let input = bridgeInput else { return }

@@ -3,6 +3,7 @@ package apps
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,6 +18,12 @@ func nativeText(lang, text string) string {
 	return text
 }
 
+// Compare only durable resource preferences. A heartbeat or a VM transition
+// must not invalidate an employee's edit, and no device identity is needed.
+func runnerReserveRevision(cpu, memory, slots int, ac, idle bool, schedule string) string {
+	return fmt.Sprintf("%d/%d/%d/%t/%t/%s", cpu, memory, slots, ac, idle, schedule)
+}
+
 func (p *runnerPanel) DesktopSnapshot(lang string) (any, map[string]any) {
 	s := p.app.snapshot()
 	m := p.MenuState()
@@ -26,12 +33,18 @@ func (p *runnerPanel) DesktopSnapshot(lang string) (any, map[string]any) {
 	}
 	status := struct {
 		runnerSnapshot
-		CanStart    bool   `json:"can_start"`
-		CanPause    bool   `json:"can_pause"`
-		CanSetTimer bool   `json:"can_set_timer"`
-		CanRecover  bool   `json:"can_recover"`
-		NextAction  string `json:"next_action"`
-	}{s, m.CanStart, m.CanPause, m.CanSetTimer, s.Paired && s.phase == "" && s.State == "error", nativeText(lang, s.nextAction())}
+		CanStart        bool   `json:"can_start"`
+		CanPause        bool   `json:"can_pause"`
+		CanSetTimer     bool   `json:"can_set_timer"`
+		CanRecover      bool   `json:"can_recover"`
+		NextAction      string `json:"next_action"`
+		ReserveRevision string `json:"reserve_revision"`
+	}{
+		runnerSnapshot: s, CanStart: m.CanStart, CanPause: m.CanPause, CanSetTimer: m.CanSetTimer,
+		CanRecover:      s.Paired && s.phase == "" && s.State == "error",
+		NextAction:      nativeText(lang, s.nextAction()),
+		ReserveRevision: runnerReserveRevision(s.ReserveCPU, s.ReserveMemoryMiB, s.MaxRunners, s.OnlyOnAC, s.IdleOnly, s.Schedule),
+	}
 	return status, map[string]any{"diagnostics": s.diagnostics()}
 }
 
@@ -48,11 +61,16 @@ func nativeBool(fields map[string]string, key string) (*bool, error) {
 	return nil, errors.New("Invalid setting")
 }
 
-func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields map[string]string, _ string) (any, error) {
+func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields map[string]string, lang string) (any, error) {
 	a := p.app
 	a.actions.Lock()
 	defer a.actions.Unlock()
 	switch command {
+	case "check-connections":
+		// Wake the existing heartbeat loop. Never start a second simultaneous
+		// probe or send credentials to an address provided by the UI.
+		a.changed()
+		return nil, nil
 	case "connection":
 		return nil, a.connectionAction(fields["id"], fields["action"])
 	case "pair":
@@ -63,6 +81,15 @@ func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields 
 		r := (&http.Request{PostForm: form}).WithContext(ctx)
 		return nil, a.pair(r)
 	case "reserve":
+		if rev, ok := fields["revision"]; ok {
+			r := a.currentResources()
+			if rev != runnerReserveRevision(r.ReserveCPUs, r.ReserveMemoryMiB, r.Limit(), r.OnlyOnAC, r.IdleOnly, r.Window.String()) {
+				if lang == "en" {
+					return nil, errors.New("Settings changed elsewhere. Review the latest values and save again.")
+				}
+				return nil, errors.New("设置已在别处更改。请核对最新设置后再次保存。")
+			}
+		}
 		cpus, err := strconv.Atoi(fields["cpu"])
 		if err != nil {
 			return nil, errors.New("请填写整数 CPU 数量")

@@ -29,6 +29,20 @@ func newerRelease(target, current string) bool {
 	return next != nil && old != nil && slices.Compare(next, old) > 0
 }
 
+// Never persist drafts or leave the scheduler drained while the user edits.
+// The first clean poll automatically resumes the usual idle check.
+func (u *desktopUpdates) desktopPoll(editing bool) (string, bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if editing && u.view.Staged && !u.view.Postponed && !u.committed && u.ctx.Err() == nil {
+		u.releaseDrainLocked()
+		u.view.Message = "新版已准备好。请先完成编辑，再自动重启。"
+		return u.view.Message, false
+	}
+	notice, ready, _ := u.advanceLocked(false)
+	return notice, ready
+}
+
 // Start draining only for a live native host. A CLI-only service must never
 // stop sharing indefinitely because its menu-bar process went away.
 func (u *desktopUpdates) advance(commit bool) (notice string, ready bool, plan *updatePlan) {
@@ -110,6 +124,11 @@ func (u *desktopUpdates) postponeLocked(later bool) {
 		u.view.Message = "新版已准备好，正在检查设备状态。"
 		return
 	}
+	u.releaseDrainLocked()
+	u.view.Message = "已推迟自动重启。可以恢复自动重启，也可以在退出应用时安装。"
+}
+
+func (u *desktopUpdates) releaseDrainLocked() {
 	if u.expire != nil {
 		u.expire.Stop()
 		u.expire = nil
@@ -117,5 +136,4 @@ func (u *desktopUpdates) postponeLocked(later bool) {
 	if u.gate != nil {
 		u.gate.UpdateDrain(false)
 	}
-	u.view.Message = "已推迟自动重启。可以恢复自动重启，也可以在退出应用时安装。"
 }

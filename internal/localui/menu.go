@@ -24,6 +24,8 @@ import (
 // MenuState is the private native UI response. Result is scoped to the command
 // that produced it; periodic snapshots contain no codes or stored credentials.
 type MenuState struct {
+	ActiveWork     int             `json:"active_work,omitempty"`
+	OfferState     string          `json:"offer_state,omitempty"`
 	ServiceVersion string          `json:"service_version,omitempty"`
 	UpdateReady    bool            `json:"update_ready,omitempty"`
 	LocalActivity  *RunnerActivity `json:"local_activity,omitempty"`
@@ -117,7 +119,7 @@ func desktopCommands(handler http.Handler, language *languagePreference, updates
 			err = errors.New("Invalid desktop request")
 		} else {
 			switch input.Command {
-			case "refresh", "status", "open", "resources", "settings", "activity", "updates":
+			case "refresh", "status", "update-confirm", "open", "resources", "settings", "activity", "updates":
 			case "language":
 				err = language.set(input.Fields["language"])
 			case "update-restart":
@@ -160,14 +162,14 @@ func desktopCommands(handler http.Handler, language *languagePreference, updates
 		state.ServiceVersion = Version
 		state.Language = language.current()
 		state.Command = input.Command
-		if updates != nil && err == nil && (input.Command == "status" || input.Command == "refresh" || input.Command == "update-resume") {
-			if notice, ready, _ := updates.advance(false); notice != "" {
+		if updates != nil && err == nil && (input.Command == "status" || input.Command == "refresh" || input.Command == "update-resume" || input.Command == "update-confirm") {
+			if notice, ready := updates.desktopPoll(input.Fields["editing"] == "true"); notice != "" {
 				state.Detail = notice
 				state.UpdateReady = ready
 			}
 		}
 		// Menu-bar polling needs no workflow history or fresh GitHub reads.
-		if input.Command != "status" {
+		if input.Command != "status" && input.Command != "update-confirm" {
 			state.Status, state.Datasets = controller.DesktopSnapshot(state.Language)
 			if state.Datasets == nil {
 				state.Datasets = map[string]any{}
@@ -291,15 +293,18 @@ func runDesktopBridge(ctx context.Context, role, dir string, in io.Reader, out i
 				data = annotated
 			}
 		}
-		if _, err = out.Write(append(data, '\n')); err != nil {
-			return err
-		}
-		if check.UpdateReady && check.Version == Version && (input.Command == "status" || input.Command == "refresh") && out == os.Stdout {
+		// AppKit must authorize a restart after receiving the idle poll. A
+		// draft may have appeared while that poll was in flight. Keep edits
+		// locked until the bridge exits or explicitly returns this response.
+		if check.UpdateReady && check.Version == Version && input.Command == "update-confirm" && out == os.Stdout {
 			if app := bundledDesktop(role); app != "" {
-				if done, err := restartForUpdate(ctx, client, role, dir, app, input.Command == "status"); done {
+				if done, err := restartForUpdate(ctx, client, role, dir, app, input.Fields["hidden"] == "true"); done {
 					return err
 				}
 			}
+		}
+		if _, err = out.Write(append(data, '\n')); err != nil {
+			return err
 		}
 	}
 	return scanner.Err()

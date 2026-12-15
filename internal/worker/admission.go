@@ -55,12 +55,22 @@ func slotAdmission(ctx context.Context, resources Resources, active int) Status 
 			return Status{State: protocol.WaitingForPower, Message: "暂时无法确认已接通电源，正在等待复查。可在资源设置中调整电源条件。"}
 		}
 	}
+	free, known := storageFree(ctx)
+	if !known {
+		return Status{State: protocol.WaitingForDisk, Message: "无法核对 Multipass 存储卷的可用空间，暂不接新任务。请检查存储位置是否已挂载、当前账号是否可访问。"}
+	}
+	return diskAdmissionFor(free, active)
+}
+
+func requiredDiskGiB(active int) int { return admissionDiskGiB + active*guestDiskGiB }
+
+func storageFree(ctx context.Context) (uint64, bool) {
 	dir, err := storageDirectory(ctx)
 	var fs syscall.Statfs_t
 	if err != nil || syscall.Statfs(dir, &fs) != nil || fs.Bsize <= 0 {
-		return Status{State: protocol.WaitingForDisk, Message: "无法核对 Multipass 存储卷的可用空间，暂不接新任务。请检查存储位置是否已挂载、当前账号是否可访问。"}
+		return 0, false
 	}
-	return diskAdmissionFor(uint64(fs.Bavail)*uint64(fs.Bsize), active)
+	return uint64(fs.Bavail) * uint64(fs.Bsize), true
 }
 
 func diskAdmission(freeBytes uint64) Status {
@@ -69,7 +79,7 @@ func diskAdmission(freeBytes uint64) Status {
 
 func diskAdmissionFor(freeBytes uint64, active int) Status {
 	// Sparse disks can grow to 20 GiB even after initial launch.
-	need := admissionDiskGiB + active*guestDiskGiB
+	need := requiredDiskGiB(active)
 	if freeBytes < uint64(need)*gib {
 		// Round down so a volume just under the threshold never displays 25.0.
 		tenths := freeBytes * 10 / gib

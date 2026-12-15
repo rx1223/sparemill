@@ -95,6 +95,10 @@ private func stateName(_ key: String, _ model: NativePanelModel) -> String {
         "recovering": ("Cleaning up", "正在回收"), "unknown": ("No recent report", "尚无近期报告"),
         "error": ("Needs attention", "需要检查"), "waiting_for_power": ("Waiting for AC power", "等待外接电源"),
         "waiting_for_idle": ("Waiting for idle time", "等待电脑空闲"), "waiting_for_schedule": ("Outside sharing hours", "不在共享时段"),
+        "pending_arch": ("Waiting for an architecture", "等待确定架构"),
+        "different_arch": ("Different architecture", "架构不匹配"),
+        "docker_required": ("Update Runner for Docker", "请更新 Runner 以支持 Docker"),
+        "insufficient_resources": ("Below the default CPU or memory", "不足默认 CPU 或内存要求"),
         "waiting_for_disk": ("Waiting for disk space", "等待磁盘空间"),
         "pending": ("Pending", "待加入"), "used": ("Used", "已使用"), "revoked": ("Revoked", "已撤销"),
         "expired": ("Expired", "已过期"), "queued": ("Queued", "排队中"), "in_progress": ("Running", "运行中"),
@@ -174,10 +178,37 @@ private struct CoordinatorOverview: View {
     private var configured: Bool { model.status.flag("configured") }
     private var current: NativeConnection? { model.connections.first { $0.selected } }
     private var paused: Bool { current?.unavailable == true }
-    private var hasMembers: Bool {
-        guard let id = current?.poolID else { return false }
-        if id == "all" { return !model.devices.isEmpty }
-        return model.pools.contains { $0.id == id && !$0.devices.isEmpty }
+    private var readiness: Record { model.datasets["readiness"] ?? [:] }
+    private var hasMembers: Bool { (readiness["members"] as? Int ?? 0) > 0 }
+
+    @ViewBuilder private func capacity(_ current: NativeConnection) -> some View {
+        if current.poolID == "none" {
+            Label(model.t("No devices assigned. Choose a pool to start receiving jobs.",
+                          "尚未分配设备。请为仓库选择设备池才能接单。"), systemImage: "person.2")
+            Button(model.t("Assign Runner Pool…", "分配 Runner 池…")) { model.navigate(.pools) }
+        } else if model.devices.isEmpty {
+            Button(model.t("Invite your first device…", "邀请第一台设备…")) { model.navigate(.devices) }
+                .buttonStyle(.borderedProminent)
+        } else if !hasMembers {
+            Button(model.t("Add devices to this pool…", "向此设备池添加成员…")) { model.navigate(.pools) }
+        } else {
+            let ready = readiness.value("ready")
+            LabeledContent(model.t("Ready for job defaults", "满足默认任务规格的设备")) {
+                Button(ready + " / " + readiness.value("members") + model.t(" devices", " 台设备")) {
+                    model.navigate(.devices)
+                }
+            }
+            if ready == "0" {
+                let reasons = (readiness["blockers"] as? [String:String]) ?? [:]
+                let names = Set(reasons.values).sorted().map { stateName($0, model) }
+                Label(names.joined(separator: " · "), systemImage: "hourglass")
+                    .foregroundStyle(.secondary).font(.callout)
+            }
+            Button(model.t("Review repository workflows…", "查看仓库工作流…")) {
+                model.errorMessage = ""
+                workflowShortcut = DataRow(id: "", record: [:])
+            }.disabled(model.busy)
+        }
     }
 
     var body: some View {
@@ -198,11 +229,7 @@ private struct CoordinatorOverview: View {
                         LabeledContent(model.t("Runner Pool", "Runner 池")) {
                             Button(model.poolName(current.poolID)) { model.navigate(.pools) }
                         }
-                        if !hasMembers {
-                            Label(model.t("No device can receive jobs for this repository. Check the Runner Pool and its members.",
-                                          "此仓库暂无可接单的设备，请检查 Runner 池及成员。"), systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
-                        }
+                        if !paused { capacity(current) }
                     }
                     LabeledContent(model.t("Active assignments", "正在执行的租约"),
                                    value: current?.record.value("active_leases") ?? model.status.value("active_leases"))
@@ -243,9 +270,15 @@ private struct CoordinatorOverview: View {
                         VStack(alignment: .leading, spacing: 4) {
                             GitHubLink(title: row.record.value("name"), destination: row.record.value("url"))
                             Text([row.record.value("workflow"), jobArchitecture(row.record.value("arch"), model), guestSize(row.record)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            Text([row.record.value("branch"), row.record.value("event"), localDate(row.record.value("created_at"))]
+                                .filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             Text(row.record.value("reason")).textSelection(.enabled)
                             queueAction(row.record)
                         }
+                    }
+                    if !paused && !queue.value("observed_at").isEmpty && !queue.value("observed_at").hasPrefix("0001-") {
+                        Text(model.t("Last successful check  ", "最近成功检查  ") + localDate(queue.value("observed_at")))
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                     if !paused && !queue.value("policy_warning").isEmpty { Text(queue.value("policy_warning")).foregroundStyle(.secondary) }
                     if !paused && queue.flag("truncated") { Text(model.t("GitHub returned a partial queue.", "GitHub 仅返回了部分排队任务。")).foregroundStyle(.secondary) }
@@ -257,6 +290,11 @@ private struct CoordinatorOverview: View {
                     }
                 }
                 Section(model.t("End-to-end smoke test", "全流程验收")) {
+                    if !hasMembers || paused {
+                        Text(paused ? model.t("Resume the repository and its connection to run a test.", "请恢复仓库和 GitHub 连接后再验收。")
+                             : model.t("Pair a device and assign it to this repository’s pool before running a test.", "请先配对设备并分配到此仓库的设备池。"))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     Picker(model.t("Architecture", "架构"), selection: $testArch) {
                         Text(model.t("Automatic", "自动选择")).tag("auto"); Text("ARM64").tag("arm64"); Text("x64").tag("x64")
                     }
@@ -311,12 +349,13 @@ private struct SmokeSetupSheet: View {
         VStack(alignment: .leading, spacing: 16) {
             Text(model.t("Smoke workflow", "验收工作流")).font(.title2).bold()
             Text(".github/workflows/smoke.yml").font(.body.monospaced()).textSelection(.enabled)
-            if info.isEmpty {
-                if !model.errorMessage.isEmpty { Text(model.errorMessage).foregroundStyle(.red) }
+            if info.isEmpty || model.busy || !model.errorMessage.isEmpty {
+                if !model.errorMessage.isEmpty { Text(model.errorMessage).foregroundStyle(.red).textSelection(.enabled) }
                 if model.busy { ProgressView() }
                 else { Button(model.t("Check Again", "重新检查")) { model.perform("smoke-setup") } }
             } else {
                 LabeledContent(model.t("Status", "状态"), value: stateName(info.value("status"), model))
+                Button(model.t("Check Again", "重新检查")) { model.perform("smoke-setup") }
                 if !info.value("branch").isEmpty { LabeledContent(model.t("Branch", "分支"), value: info.value("branch")) }
                 GitHubLink(title: model.t("Create prefilled workflow on GitHub", "在 GitHub 创建已预填的工作流"), destination: info.value("new_file_url"))
                 GitHubLink(title: model.t("View workflow on GitHub", "在 GitHub 查看工作流"), destination: info.value("file_url"))
@@ -384,6 +423,7 @@ private struct WorkflowOptions: View {
     @ObservedObject var model: NativePanelModel
     @Binding var hosted: Bool
     @Binding var smart: Bool
+    let trustedBranches: Bool
     @State private var matrixExample = false
     @Binding var docker: Bool
     @State private var selected = "npm"
@@ -433,11 +473,21 @@ private struct WorkflowOptions: View {
                              "每个任务或完全并行的矩阵单独使用一个路由。多个路由应分别设置不同的 key。请给路由也加上原任务的依赖，避免等待审批或设置 max-parallel。重跑将使用 GitHub 托管。"))
                     .font(.callout).foregroundStyle(.secondary)
                 if matrixExample {
-                    Text(model.t("Set slots to the matrix size (1–16) and keep your strategy.",
-                                 "将 slots 设为矩阵的分片数（1–16），保留现有 strategy。"))
+                    Text(model.t("Set slots to the number of shards (1–16). After the first runner is ready, the route allows up to 10 seconds for others within the same time limit.",
+                                 "将 slots 设为分片数（1–16）。第一台 Runner 就绪后，路由最多再等 10 秒，不延长总时限。"))
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                snippet(model.status.value(matrixExample ? "smart_fallback_matrix_yaml" : "smart_fallback_yaml"), model.t("Copy workflow example", "复制工作流示例"))
+                if !model.status.flag("smart_fallback") || model.status.flag("trusted_branches") != trustedBranches {
+                    Label(model.t("Verify and save first to generate YAML for this branch policy.",
+                                  "请先验证并保存，再复制与当前分支策略匹配的 YAML。"), systemImage: "info.circle")
+                } else {
+                    if !trustedBranches {
+                        Text(model.t("PRs go directly to GitHub. Enable trusted branches and PRs above to allow eligible PRs locally.",
+                                     "PR 将直接走 GitHub 托管。如需在本地运行符合条件的 PR，请在上方启用可信分支和 PR。"))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    snippet(model.status.value(matrixExample ? "smart_fallback_matrix_yaml" : "smart_fallback_yaml"), model.t("Copy workflow example", "复制工作流示例"))
+                }
             }
             if smart || model.status.flag("smart_fallback") {
                 Text(model.t("To run locally again, remove route and its dependency and restore runs-on: sparemill. Turning off this switch alone leaves routed jobs on GitHub.",
@@ -496,22 +546,50 @@ private struct CoordinatorJobs: View {
     @ObservedObject var model: NativePanelModel
     @State private var selection: DataRow.ID?
     private var report: Record { model.datasets["jobs"] ?? [:] }
-    private var jobs: [DataRow] { DataRow.make(report.rows("jobs"), key: "job_id") }
+    @State private var query = ""
+    private var entries: [DataRow] { DataRow.make(report.rows("jobs"), key: "job_id") }
+    private var jobs: [DataRow] {
+        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if term.isEmpty { return entries }
+        return entries.filter { row in
+            let item = row.record
+            let states = [stateName(item.value("status"), model), stateName(item.value("conclusion"), model)]
+            let fields = ["job_id", "name", "workflow", "device", "arch", "status", "conclusion"].map { item.value($0) }
+            return (states + fields).contains { $0.localizedCaseInsensitiveContains(term) }
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 Text(model.t("Job history", "任务记录")).font(.headline)
-                Spacer()
+                Spacer(minLength: 0)
+                if !entries.isEmpty {
+                    TextField(model.t("Job, device or result", "任务、设备或结果"), text: $query)
+                        .textFieldStyle(.roundedBorder).frame(maxWidth: 240)
+                    if !query.isEmpty {
+                        Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                            .buttonStyle(.plain).accessibilityLabel(model.t("Clear search", "清空搜索"))
+                    }
+                }
                 Button { model.perform("jobs-export") } label: {
-                    Label(model.t("Export CSV…", "导出 CSV…"), systemImage: "square.and.arrow.up")
-                }.disabled(!model.status.flag("configured") || model.busy)
+                    Label(model.t("Export all CSV…", "导出全部 CSV…"), systemImage: "square.and.arrow.up")
+                }.disabled(!model.status.flag("configured") || model.busy || entries.isEmpty)
             }.padding()
             JobInsightsPanel(model: model, report: report)
             if !report.value("warning").isEmpty { Text(report.value("warning")).font(.callout).foregroundStyle(.secondary).padding(.horizontal) }
             if jobs.isEmpty {
                 Spacer()
-                EmptyLine(icon: "clock", text: model.t("No jobs have been matched to a device yet.", "尚未记录到设备实际执行的任务。")).frame(maxWidth: .infinity)
+                if !model.status.flag("configured") {
+                    Button(model.t("Connect a repository…", "连接仓库…")) { model.navigate(model.githubApps.isEmpty ? .github : .repository) }
+                        .buttonStyle(.borderedProminent).frame(maxWidth: .infinity)
+                } else if !entries.isEmpty {
+                    EmptyLine(icon: "magnifyingglass", text: model.t("No matching jobs", "没有匹配的任务")).frame(maxWidth: .infinity)
+                } else {
+                    EmptyLine(icon: "clock", text: model.t("Local jobs appear here after a device accepts them.", "设备接单后，本地执行的任务会显示在这里。")).frame(maxWidth: .infinity)
+                    Button(model.t("View queue and run a test", "查看队列和运行验收")) { model.navigate(.overview) }
+                        .frame(maxWidth: .infinity)
+                }
                 Spacer()
             } else {
                 Table(jobs, selection: $selection) {
@@ -586,6 +664,15 @@ private struct CoordinatorDevices: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(row.record.value("name")).fontWeight(.medium)
                             Text([stateName(row.record.value("state"), model), row.record.value("arch").uppercased(), row.record.flag("capacity_known") ? guestSize(row.record) : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            if let reason = (model.datasets["readiness"]?["blockers"] as? [String:String])?[row.id],
+                               reason != row.record.value("state") {
+                                Text(model.status.value("repository") + " · " + stateName(reason, model))
+                                    .font(.caption).foregroundStyle(.orange)
+                            }
+                            if !row.record.value("last_seen").isEmpty {
+                                Text(model.t("Last seen ", "最近连接 ") + localDate(row.record.value("last_seen")))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             let memberships = model.pools.filter { $0.devices.contains(row.id) }.map(\.name)
                             if !memberships.isEmpty {
                                 Text(memberships.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
@@ -600,8 +687,15 @@ private struct CoordinatorDevices: View {
                         .menuStyle(.borderlessButton).fixedSize().accessibilityLabel(model.t("Device actions", "设备操作"))
                     }.padding(.vertical, 3)
                 }
-                Button { inviteSheet = true } label: { Label(model.t("Invite Devices…", "邀请设备…"), systemImage: "plus") }
-                    .disabled(!model.status.flag("configured") || model.busy)
+                if !model.status.flag("configured") {
+                    Button(model.t("Connect a repository to invite devices…", "先连接仓库，再邀请设备…")) {
+                        model.navigate(model.githubApps.isEmpty ? .github : .repository)
+                    }.buttonStyle(.borderedProminent)
+                } else {
+                    Button { model.errorMessage = ""; inviteSheet = true } label: {
+                        Label(model.t("Invite Devices…", "邀请设备…"), systemImage: "plus")
+                    }.buttonStyle(.borderedProminent).disabled(model.busy)
+                }
                 Button(model.t("Manage Runner Pools…", "管理 Runner 池…")) { model.navigate(.pools) }
             } header: { Text(model.t("Paired devices", "已配对设备")) }
             Section(model.t("Invitations", "邀请")) {
@@ -688,6 +782,9 @@ private struct InviteSheet: View {
     @State private var needsApproval = false
 
     private var endpoint: String { address.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var recipientCount: Int {
+        names.split(whereSeparator: { $0.isNewline }).filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+    }
 
     private func check(_ action: String, _ fields: [String: String] = [:]) {
         verifiedAddress = ""
@@ -762,6 +859,11 @@ private struct InviteSheet: View {
                     Text(model.t("Pairing code only", "仅配对码")).tag("code")
                 }
                 if mode == "team" { companyAddress }
+                if mode == "local" {
+                    Text(model.t("Paste this invitation into Runner on this Mac. Other Macs need a company network invitation.",
+                                 "在这台 Mac 上打开 Runner 并粘贴邀请。其他设备请使用「公司内网」邀请。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
                 if mode == "code" {
                     Text(model.t("Give the employee the address separately. This option skips the address check.",
                                  "请另外提供地址给员工。此方式跳过地址检查。")).foregroundStyle(.secondary)
@@ -769,7 +871,8 @@ private struct InviteSheet: View {
                 Toggle(model.t("Name each recipient", "逐个填写收件人"), isOn: $namedBatch)
                 if namedBatch {
                     VStack(alignment: .leading) {
-                        Text(model.t("One recipient per line", "每行一位收件人"))
+                        Text(model.t("One recipient per line", "每行一位收件人") + "  \(recipientCount) / 50")
+                            .foregroundStyle(recipientCount > 50 ? Color.orange : Color.secondary)
                         TextEditor(text: $names).frame(minHeight: 68)
                     }
                 } else { Stepper(model.t("Invitations", "邀请数量")+"  \(count)", value: $count, in: 1...50) }
@@ -783,9 +886,11 @@ private struct InviteSheet: View {
                     if mode == "team" { fields["address"] = address.trimmingCharacters(in: .whitespacesAndNewlines) }
                     if namedBatch { fields["recipients"] = names } else { fields["count"] = String(count) }
                     model.perform("invite", fields)
-                }.keyboardShortcut(.defaultAction).disabled(model.busy || (mode == "team" && endpoint.isEmpty) || (namedBatch && names.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty))
+                }.keyboardShortcut(.defaultAction).disabled(model.busy || (mode == "team" && endpoint.isEmpty) || (namedBatch && !(1...50).contains(recipientCount)))
             }.padding([.horizontal,.bottom])
         }.frame(width: 540, height: 550)
+        .interactiveDismissDisabled(model.busy)
+        .onChange(of: mode) { _, _ in model.errorMessage = "" }
         .onAppear { address = model.status.value("address") }
         .onChange(of: model.resultRevision) { _,_ in receiveNetworkResult() }
     }
@@ -1178,19 +1283,20 @@ private struct CoordinatorGitHub: View {
                     }.buttonStyle(.borderedProminent).controlSize(.large)
                         .disabled(model.busy || !model.keychainAvailable)
                     if !model.keychainAvailable {
-                        Label(model.t("Keychain storage is unavailable. Use a Coordinator with Keychain support or add a token under Advanced.",
-                                      "钥匙串不可用，请使用支持钥匙串的管理端，或在「高级」中添加令牌。"), systemImage: "lock.trianglebadge.exclamationmark")
+                        Label(model.t("Keychain storage is unavailable. Use a Coordinator with Keychain support or add a token below.",
+                                      "钥匙串不可用，请使用支持钥匙串的管理端，或在下方添加令牌。"), systemImage: "lock.trianglebadge.exclamationmark")
                             .foregroundStyle(.orange)
                     }
-                    DisclosureGroup(model.t("Advanced", "高级")) {
-                        Button(model.t("Connect Existing GitHub App…", "连接已有 GitHub App…")) {
-                            model.errorMessage = ""
-                            importingApp = true
-                        }.disabled(!model.keychainAvailable)
-                        Button(model.t("Add Personal Access Token…", "添加个人访问令牌…")) {
-                            model.errorMessage = ""
-                            addingToken = true
-                        }
+                    Button(model.t("Connect Existing GitHub App…", "连接已有 GitHub App…")) {
+                        model.errorMessage = ""
+                        importingApp = true
+                    }.disabled(model.busy || !model.keychainAvailable)
+                    Text(model.t("Already have an App ID and PEM key? Import the installation without signing in.",
+                                 "已有 App ID 和 PEM 私钥？可直接导入，无需登录 GitHub。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                    Button(model.t("Add Personal Access Token…", "添加个人访问令牌…")) {
+                        model.errorMessage = ""
+                        addingToken = true
                     }.disabled(model.busy)
                 }
             }
@@ -1278,7 +1384,13 @@ private struct GitHubAppSheet: View {
     @State private var accountType = "personal"
     @State private var organization = ""
     @State private var preview = false
-    private var org: String { organization.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var org: String {
+        let raw = organization.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["https://github.com/", "github.com/"] where raw.lowercased().hasPrefix(prefix) {
+            return String(raw.dropFirst(prefix.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        }
+        return raw
+    }
     private var validOrganization: Bool {
         org.count <= 39 && org.range(of: "^[a-zA-Z0-9]+(-[a-zA-Z0-9]+)*$", options: .regularExpression) != nil
     }
@@ -1286,41 +1398,48 @@ private struct GitHubAppSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text(model.t("Connect with GitHub", "连接 GitHub")).font(.title2.bold())
-            Text(model.t("Who owns the private repositories you want to use?", "要接入的私有仓库属于哪个账号？"))
-            Picker(model.t("Repository owner", "仓库所有者"), selection: $accountType) {
-                Text(model.t("Personal account", "个人账号")).tag("personal")
-                Text(model.t("Organization", "组织")).tag("organization")
-            }.pickerStyle(.segmented).labelsHidden()
-            if accountType == "organization" {
-                TextField(model.t("Organization name", "组织名称"), text: $organization, prompt: Text("my-team"))
-                    .textFieldStyle(.roundedBorder)
-                Text(model.t("For github.com/my-team, enter my-team.", "例如组织地址为 github.com/my-team，只需填写 my-team。"))
-                    .font(.callout).foregroundStyle(.secondary)
-                if !org.isEmpty && !validOrganization {
-                    Text(model.t("Use up to 39 letters or numbers, with single hyphens between them.",
-                                 "请使用不超过 39 个英文字母或数字，中间可用单个短横线连接。"))
-                        .font(.callout).foregroundStyle(.orange)
-                }
-            } else {
-                Text(model.t("GitHub will use the account signed in to your browser.", "GitHub 将使用浏览器中登录的个人账号。"))
-                    .foregroundStyle(.secondary)
-            }
-            Divider()
-            Text(model.t("On GitHub, confirm creation of a private GitHub App and choose “Only select repositories”. Coordinator saves the private key in this Mac’s Keychain.",
-                         "在 GitHub 确认创建私有 GitHub App，选择「Only select repositories」并勾选仓库。管理端会将私钥保存在本机钥匙串。"))
-            Text(model.t("Administration read and write registers temporary runners. Actions read and write enables jobs, tests and retries.",
-                         "Administration 读写权限用于注册临时 Runner，Actions 读写权限用于接单、验收和重试。"))
-                .foregroundStyle(.secondary)
-            Toggle(contentsReadLabel(model), isOn: $preview)
-                .toggleStyle(.checkbox)
-            Toggle(model.t("Allow Smart Fallback later (Commit statuses read and write, Contents read)",
-                           "允许日后开启智能兜底（Commit statuses 读写，Contents 只读）"), isOn: $smartPermissions)
-                .toggleStyle(.checkbox)
-            Toggle(model.t("Allow variable-based fallback later (Variables read and write)",
-                           "允许日后开启仓库变量兜底（Variables 读写权限）"), isOn: $variables)
-                .toggleStyle(.checkbox)
-            if !model.errorMessage.isEmpty {
-                Text(model.errorMessage).textSelection(.enabled).foregroundStyle(.orange)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(model.t("Who owns the private repositories you want to use?", "要接入的私有仓库属于哪个账号？"))
+                    Picker(model.t("Repository owner", "仓库所有者"), selection: $accountType) {
+                        Text(model.t("Personal account", "个人账号")).tag("personal")
+                        Text(model.t("Organization", "组织")).tag("organization")
+                    }.pickerStyle(.segmented).labelsHidden()
+                    if accountType == "organization" {
+                        TextField(model.t("Organization name", "组织名称"), text: $organization, prompt: Text("my-team"))
+                            .textFieldStyle(.roundedBorder)
+                        Text(model.t("Enter my-team or paste https://github.com/my-team.", "填写组织名 my-team 或粘贴 https://github.com/my-team。"))
+                            .font(.callout).foregroundStyle(.secondary)
+                        if org.isEmpty {
+                            Text(model.t("Enter a GitHub organization to continue.", "填写 GitHub 组织名称后即可继续。"))
+                                .font(.callout).foregroundStyle(.secondary)
+                        } else if !validOrganization {
+                            Text(model.t("Use up to 39 letters or numbers, with single hyphens between them.",
+                                         "请使用不超过 39 个英文字母或数字，中间可用单个短横线连接。"))
+                                .font(.callout).foregroundStyle(.orange)
+                        }
+                    } else {
+                        Text(model.t("GitHub will use the account signed in to your browser.", "GitHub 将使用浏览器中登录的个人账号。"))
+                            .foregroundStyle(.secondary)
+                    }
+                    Divider()
+                    Text(model.t("On GitHub, confirm creation of a private GitHub App and choose “Only select repositories”. Coordinator saves the private key in this Mac’s Keychain.",
+                                 "在 GitHub 确认创建私有 GitHub App，选择「Only select repositories」并勾选仓库。管理端会将私钥保存在本机钥匙串。"))
+                    Text(model.t("Administration read and write registers temporary runners. Actions read and write enables jobs, tests and retries.",
+                                 "Administration 读写权限用于注册临时 Runner，Actions 读写权限用于接单、验收和重试。"))
+                        .foregroundStyle(.secondary)
+                    Toggle(contentsReadLabel(model), isOn: $preview)
+                        .toggleStyle(.checkbox)
+                    Toggle(model.t("Allow Smart Fallback later (Commit statuses read and write, Contents read)",
+                                   "允许日后开启智能兜底（Commit statuses 读写，Contents 只读）"), isOn: $smartPermissions)
+                        .toggleStyle(.checkbox)
+                    Toggle(model.t("Allow variable-based fallback later (Variables read and write)",
+                                   "允许日后开启仓库变量兜底（Variables 读写权限）"), isOn: $variables)
+                        .toggleStyle(.checkbox)
+                    if !model.errorMessage.isEmpty {
+                        Text(model.errorMessage).textSelection(.enabled).foregroundStyle(.orange)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
                 if model.busy { ProgressView().controlSize(.small) }
@@ -1337,7 +1456,7 @@ private struct GitHubAppSheet: View {
             }
         }
         .disabled(model.busy)
-        .padding(24).frame(width: 500)
+        .padding(24).frame(width: 520, height: 480)
         .interactiveDismissDisabled(model.busy)
         .onChange(of: model.resultRevision) { _, _ in
             if model.lastCommand == "github-connect" { dismiss() }
@@ -1459,58 +1578,62 @@ private struct GitHubKeySheet: View {
             Text(connection == nil ? model.t("Connect Existing GitHub App", "连接已有 GitHub App")
                                    : model.t("Replace Private Key", "更换私钥"))
                 .font(.title2.bold())
-            if let connection {
-                Label(connection.name, systemImage: "link.circle.fill").fontWeight(.medium)
-                if connection.draining {
-                    Label(model.t("The new key will let Coordinator finish pending cleanup. This connection will still disconnect.",
-                                  "新私钥可让管理端完成待处理的清理工作。清理结束后仍会断开此连接。"), systemImage: "hourglass")
-                }
-                Text(model.t("Wait for this connection’s jobs to finish. This replaces only its local key. Verify the new key and check whether other connections still use the old one before revoking it separately on GitHub.",
-                             "请等待此连接的所有任务结束。仅更换此连接的本地私钥。请先验证新私钥，检查其他连接是否仍依赖旧私钥，再单独前往 GitHub 撤销旧私钥。"))
-            } else {
-                Text(model.t("Use the App ID or Client ID from your GitHub App settings. Grant access to a private repository with Actions and Administration read and write. Add Contents read access to preview workflows and verify commits on other branches.",
-                             "填写 GitHub App 设置中的 App ID 或 Client ID。请至少选择一个私有仓库，并授予 Actions 和 Administration 读写权限。预览工作流和核实非默认分支的提交还需要 Contents 只读权限。"))
-                LabeledContent("App ID / Client ID") {
-                    TextField(model.t("App ID or Client ID", "App ID 或 Client ID"), text: $identifier)
-                        .textFieldStyle(.roundedBorder)
-                        .onChange(of: identifier) { _, _ in resetInspection() }
-                }
-                if !trimmedID.isEmpty && !validID {
-                    Text(model.t("Use a numeric App ID or a Client ID starting with a letter.",
-                                 "请填写数字 App ID 或以字母开头的 Client ID。")).foregroundStyle(.orange)
-                }
-            }
-            HStack {
-                Button(key.selection == .ready ? model.t("Choose Another PEM…", "重新选择 PEM…")
-                                               : model.t("Choose PEM File…", "选择 PEM 文件…")) { chooseKey() }
-                if key.selection == .ready {
-                    Label(model.t("Private key selected", "已选择私钥"), systemImage: "checkmark.circle")
-                } else {
-                    Text(model.t("UTF-8 PEM, up to 32 KiB", "UTF-8 编码的 PEM 文件，最大 32 KiB"))
-                }
-            }.foregroundStyle(.secondary)
-            if key.selection == .invalid {
-                Text(model.t("Choose a readable GitHub App private key in a .pem file up to 32 KiB.",
-                             "请选择可读取的 GitHub App 私钥文件，扩展名为 .pem，大小不超过 32 KiB。")).foregroundStyle(.orange)
-            }
-            if let inspected { installationPicker(inspected) }
-            Divider()
-            Label {
-                Text(model.t("This private key can authorize every installation of the App. Only use a Coordinator you trust.",
-                             "此私钥可为该应用的所有安装实例授权。请仅在可信的管理端使用。"))
-            } icon: { Image(systemName: "exclamationmark.shield").foregroundStyle(.orange) }
-            Text(connection == nil
-                 ? model.t("Checking installations does not save the key. Connecting stores it in this Mac’s Keychain. You’ll choose repositories separately.",
-                           "检查安装实例时不会保存私钥。连接后，私钥将存入本机钥匙串，仓库需另行选择。")
-                 : model.t("Coordinator stores the replacement key in this Mac’s Keychain.",
-                           "管理端会将新私钥存入本机钥匙串。"))
-                .font(.callout).foregroundStyle(.secondary)
-            if let connection, model.hasActiveJobs(connection) {
-                Text(model.t("Wait for running jobs to finish before replacing this key.",
-                             "请等正在运行的任务完成后再更换私钥。")).foregroundStyle(.orange)
-            }
-            if !model.errorMessage.isEmpty {
-                Text(model.errorMessage).foregroundStyle(.orange)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    if let connection {
+                        Label(connection.name, systemImage: "link.circle.fill").fontWeight(.medium)
+                        if connection.draining {
+                            Label(model.t("The new key will let Coordinator finish pending cleanup. This connection will still disconnect.",
+                                          "新私钥可让管理端完成待处理的清理工作。清理结束后仍会断开此连接。"), systemImage: "hourglass")
+                        }
+                        Text(model.t("Wait for this connection’s jobs to finish. This replaces only its local key. Verify the new key and check whether other connections still use the old one before revoking it separately on GitHub.",
+                                     "请等待此连接的所有任务结束。仅更换此连接的本地私钥。请先验证新私钥，检查其他连接是否仍依赖旧私钥，再单独前往 GitHub 撤销旧私钥。"))
+                    } else {
+                        Text(model.t("Use the App ID or Client ID from your GitHub App settings. Grant access to a private repository with Actions and Administration read and write. Add Contents read access to preview workflows and verify commits on other branches.",
+                                     "填写 GitHub App 设置中的 App ID 或 Client ID。请至少选择一个私有仓库，并授予 Actions 和 Administration 读写权限。预览工作流和核实非默认分支的提交还需要 Contents 只读权限。"))
+                        LabeledContent("App ID / Client ID") {
+                            TextField(model.t("App ID or Client ID", "App ID 或 Client ID"), text: $identifier)
+                                .textFieldStyle(.roundedBorder)
+                                .onChange(of: identifier) { _, _ in resetInspection() }
+                        }
+                        if !trimmedID.isEmpty && !validID {
+                            Text(model.t("Use a numeric App ID or a Client ID starting with a letter.",
+                                         "请填写数字 App ID 或以字母开头的 Client ID。")).foregroundStyle(.orange)
+                        }
+                    }
+                    HStack {
+                        Button(key.selection == .ready ? model.t("Choose Another PEM…", "重新选择 PEM…")
+                                                       : model.t("Choose PEM File…", "选择 PEM 文件…")) { chooseKey() }
+                        if key.selection == .ready {
+                            Label(model.t("Private key selected", "已选择私钥"), systemImage: "checkmark.circle")
+                        } else {
+                            Text(model.t("UTF-8 PEM, up to 32 KiB", "UTF-8 编码的 PEM 文件，最大 32 KiB"))
+                        }
+                    }.foregroundStyle(.secondary)
+                    if key.selection == .invalid {
+                        Text(model.t("Choose a readable GitHub App private key in a .pem file up to 32 KiB.",
+                                     "请选择可读取的 GitHub App 私钥文件，扩展名为 .pem，大小不超过 32 KiB。")).foregroundStyle(.orange)
+                    }
+                    if let inspected { installationPicker(inspected) }
+                    Divider()
+                    Label {
+                        Text(model.t("This private key can authorize every installation of the App. Only use a Coordinator you trust.",
+                                     "此私钥可为该应用的所有安装实例授权。请仅在可信的管理端使用。"))
+                    } icon: { Image(systemName: "exclamationmark.shield").foregroundStyle(.orange) }
+                    Text(connection == nil
+                         ? model.t("Checking installations does not save the key. Connecting stores it in this Mac’s Keychain. You’ll choose repositories separately.",
+                                   "检查安装实例时不会保存私钥。连接后，私钥将存入本机钥匙串，仓库需另行选择。")
+                         : model.t("Coordinator stores the replacement key in this Mac’s Keychain.",
+                                   "管理端会将新私钥存入本机钥匙串。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                    if let connection, model.hasActiveJobs(connection) {
+                        Text(model.t("Wait for running jobs to finish before replacing this key.",
+                                     "请等正在运行的任务完成后再更换私钥。")).foregroundStyle(.orange)
+                    }
+                    if !model.errorMessage.isEmpty {
+                        Text(model.errorMessage).foregroundStyle(.orange)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading)
             }
             HStack {
                 if model.busy { ProgressView().controlSize(.small) }
@@ -1521,8 +1644,7 @@ private struct GitHubKeySheet: View {
             }
         }
         .disabled(model.busy)
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(24).frame(width: 530)
+        .padding(24).frame(width: 540, height: 490)
         .interactiveDismissDisabled(model.busy)
         .onChange(of: model.disconnected) { _, offline in
             if offline { key.clear(); dismiss() }
@@ -1842,14 +1964,17 @@ private struct AddRepositorySheet: View {
     @State private var repo = ""
     @State private var token = ""
     @State private var workflowRead = false
+    @State private var smartAccess = false
+    @State private var loading = false
     private var sources: [GitHubConnection] { model.githubApps }
     private var source: GitHubConnection? { sources.first { $0.id == sourceID } }
     private var valid: Bool {
-        if useApp { return source != nil && !selected.isEmpty }
+        if useApp { return source != nil && !selected.isEmpty && selected.isSubset(of: Set(repositories)) }
         return repositoryParts(repo).count == 2 && !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     private var matches: [String] {
-        search.isEmpty ? repositories : repositories.filter { $0.localizedCaseInsensitiveContains(search) }
+        let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.isEmpty ? repositories : repositories.filter { $0.localizedCaseInsensitiveContains(term) }
     }
 
     var body: some View {
@@ -1886,7 +2011,14 @@ private struct AddRepositorySheet: View {
         .onAppear {
             if useApp { fetch(from: sourceID) }
         }
-        .onChange(of: model.pools) { _, _ in poolID = "none" }
+        .onChange(of: model.pools) { before, after in
+            guard poolID != "none" && poolID != "all" else { return }
+            if before.first(where: { $0.id == poolID }) != after.first(where: { $0.id == poolID }) {
+                poolID = "none"
+                model.errorMessage = model.t("Pool membership changed. Review the pool before connecting.",
+                                             "设备池成员已变动，请重新确认设备池后再连接。")
+            }
+        }
         .onChange(of: sources.map(\.id)) { _, _ in
             if useApp && source == nil { dismiss() }
         }
@@ -1894,6 +2026,8 @@ private struct AddRepositorySheet: View {
             if model.lastCommand == "connection-add" { token = ""; dismiss() }
             if model.lastCommand == "app-repositories" {
                 repositories = (model.result["repositories"] as? [String] ?? []).sorted()
+                selected.formIntersection(repositories)
+                loading = false
             }
         }
     }
@@ -1907,20 +2041,34 @@ private struct AddRepositorySheet: View {
             })) {
                 ForEach(sources) { item in Text(item.name).tag(item.id) }
             }
-            Button { fetch(from: sourceID) } label: { Image(systemName: "arrow.clockwise") }
+            Button { fetch(from: sourceID, reload: true) } label: { Image(systemName: "arrow.clockwise") }
                 .accessibilityLabel(model.t("Reload repositories", "刷新仓库列表"))
         }
         if repositories.isEmpty {
             if model.busy {
                 ProgressView(model.t("Loading private repositories…", "正在加载私有仓库…"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if loading && !model.errorMessage.isEmpty {
+                Button(model.t("Retry loading repositories", "重试加载仓库")) { fetch(from: sourceID, reload: true) }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 EmptyLine(icon: "folder", text: model.t("No additional private repositories available.", "暂无其他可添加的私有仓库。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         } else {
-            TextField(model.t("Filter repositories", "筛选仓库"), text: $search)
-                .textFieldStyle(.roundedBorder)
+            HStack {
+                TextField(model.t("Filter repositories", "筛选仓库"), text: $search)
+                    .textFieldStyle(.roundedBorder)
+                if !search.isEmpty { Button(model.t("Clear", "清空搜索")) { search = "" } }
+                if !selected.isEmpty {
+                    Button(model.t("Deselect all", "取消全选")) { selected.removeAll() }
+                }
+            }
+            let hidden = selected.subtracting(matches).count
+            if hidden > 0 {
+                Text(model.t("\(hidden) selected outside the filter", "筛选结果外还有 \(hidden) 个已选仓库"))
+                    .font(.caption).foregroundStyle(.orange)
+            }
             List(matches, id: \.self) { name in
                 Toggle(name, isOn: Binding(get: { selected.contains(name) }, set: { checked in
                     if checked { selected.insert(name) } else { selected.remove(name) }
@@ -1956,24 +2104,37 @@ private struct AddRepositorySheet: View {
         Form {
             Section(model.t("Private repository", "私有仓库")) {
                 TextField(model.t("Repository", "仓库"), text: $repo, prompt: Text("owner/repository"))
+                let owner = repositoryParts(repo)
+                if owner.count != 2 {
+                    Text(model.t("Enter owner/repository or paste its GitHub URL to create a token.",
+                                 "请先填写 owner/repository 或粘贴 GitHub 仓库网址，再创建令牌。"))
+                        .foregroundStyle(.secondary)
+                } else if owner.joined(separator: "/") != repo {
+                    Text(owner.joined(separator: "/")).foregroundStyle(.secondary)
+                }
                 SecureField(model.t("GitHub token", "GitHub 令牌"), text: $token, prompt: Text(model.t("Paste fine-grained token", "粘贴细粒度令牌")))
             }
             Section(model.t("Create a token for this repository", "为此仓库创建令牌")) {
                 Text(model.t("Select only this repository. Allow Administration read and write for Runner registration, and Actions read and write for tests and retries.",
                              "仅选择此仓库。注册 Runner 需要 Administration 读写权限，验收和重试需要 Actions 读写权限。"))
                 Toggle(contentsReadLabel(model), isOn: $workflowRead)
+                Toggle(model.t("Allow Smart Fallback (Commit statuses read and write, Contents read)",
+                               "允许智能兜底（Commit statuses 读写，Contents 只读）"), isOn: $smartAccess)
                 GitHubLink(title: model.t("Create token on GitHub", "在 GitHub 创建令牌"),
-                           destination: tokenURL(repositoryParts(repo), write: true, workflowRead: workflowRead))
+                           destination: tokenURL(repositoryParts(repo), write: true, workflowRead: workflowRead, smart: smartAccess))
                 GitHubLink(title: model.t("Create token for jobs only", "创建仅用于接单的令牌"),
-                           destination: tokenURL(repositoryParts(repo), write: false, workflowRead: workflowRead))
+                           destination: tokenURL(repositoryParts(repo), write: false, workflowRead: workflowRead, smart: smartAccess))
             }
         }.formStyle(.grouped)
     }
 
-    private func fetch(from id: String) {
-        selected.removeAll()
+    private func fetch(from id: String, reload: Bool = false) {
+        loading = true
+        if !reload {
+            selected.removeAll()
+            search = ""
+        }
         repositories.removeAll()
-        search = ""
         if sources.contains(where: { $0.id == id }) { model.perform("app-repositories", ["id": id]) }
     }
 
@@ -2004,6 +2165,8 @@ private struct CoordinatorRepository: View {
     @State private var showGuide = false
     @State private var showWorkflows = false
     @State private var loaded = false
+    @State private var verified = false
+    @State private var baseline: [String:String] = [:]
     @State private var authMode = "pat"
     @State private var showPAT = false
     @State private var showCredentials = false
@@ -2048,33 +2211,112 @@ private struct CoordinatorRepository: View {
     }
     private var configured: Bool { model.status.flag("configured") }
     private var repository: [String] { repositoryParts(repo) }
-    var body: some View {
-        Form {
-            RepositoryConnections(model: model).disabled(setupActive)
-            if let selected = model.connections.first(where: { $0.selected }) {
-                Section(model.t("Runner Pool", "Runner 池")) {
-                    PoolAssignment(model: model, repository: selected)
-                    if selected.poolID == "none" {
-                        Text(model.t("Choose a pool to allow devices to receive jobs from this repository.", "请选择设备池，允许成员接收此仓库的任务。"))
-                            .foregroundStyle(.secondary)
-                    }
-                    Button(model.t("Manage Runner Pools…", "管理 Runner 池…")) { model.navigate(.pools) }
+    private var current: NativeConnection? { model.connections.first { $0.selected } }
+    private var draft: [String:String] {
+        var fields = ["repository": repo, "cpus":String(cpus), "memory_mib":String(memory), "default_arch":arch,
+                      "trusted_branches":String(trustedBranches), "auto_retry_runner_loss":String(retry),
+                      "hosted_fallback":String(hosted), "smart_fallback":String(smartFallback), "docker":String(docker),
+                      "auth_mode":authMode]
+        // Keep the version that populated this draft, even if the next
+        // refresh arrives while the user is editing. Older services omit it.
+        fields["revision"] = baseline["revision"]
+        return fields
+    }
+    private var saved: [String:String] {
+        let source = model.status
+        var fields = ["repository":source.value("repository"), "cpus":source.value("cpus"), "memory_mib":source.value("memory_mib"),
+                "default_arch":source.value("default_arch"), "trusted_branches":String(source.flag("trusted_branches")),
+                "auto_retry_runner_loss":String(source.flag("auto_retry_runner_loss")),
+                "hosted_fallback":String(source.flag("hosted_fallback")), "smart_fallback":String(source.flag("smart_fallback")),
+                "docker":String(source.flag("docker")), "auth_mode":source.value("auth_mode") == "app" ? "app" : "pat"]
+        fields["revision"] = source["configuration_revision"] as? String
+        return fields
+    }
+    private var edited: Bool { loaded && configured && (draft != baseline || !token.isEmpty) }
+
+    private var saveIssue: String? {
+        if edited && saved != baseline {
+            return model.t("Settings changed elsewhere. Reload before editing.", "设置已在其他地方修改，请重新载入。")
+        }
+        if current?.draining == true { return model.t("Disconnecting after cleanup", "回收后断开") }
+        if current?.busy == true { return model.t("Save after active jobs and cleanup finish.", "请等当前任务及清理完成后再保存。") }
+        if setupActive { return model.t("Finish GitHub setup first.", "请先完成 GitHub 设置。") }
+        if repository.count != 2 { return model.t("Enter owner/repository or a GitHub URL.", "请输入 owner/repository 或 GitHub 网址。") }
+        if authMode == "pat" && !model.status.flag("has_pat") && token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return model.t("Enter a token under Change authentication.", "请在「更改认证方式」中填写令牌。")
+        }
+        if !(1...256).contains(cpus) || !(1024...1048576).contains(memory) {
+            return model.t("Use 1–256 CPUs and 1,024–1,048,576 MiB.", "CPU 范围为 1–256，内存范围为 1,024–1,048,576 MiB。")
+        }
+        if hosted && (arch.isEmpty || cpus > 2 || memory > 8192) {
+            return model.t("Variable fallback needs an architecture and at most 2 CPUs and 8 GiB.",
+                           "仓库变量兜底需选择架构，规格最多为 2 核、8 GiB。")
+        }
+        return nil
+    }
+
+    private var saveBar: some View {
+        HStack(spacing: 10) {
+            if model.busy { ProgressView().controlSize(.small) }
+            VStack(alignment: .leading, spacing: 2) {
+                if edited {
+                    Text(model.t("Unsaved changes", "有未保存的更改")).fontWeight(.medium)
+                } else if verified && saveIssue == nil {
+                    Label(model.t("Verified and saved", "已验证并保存"), systemImage: "checkmark.circle").foregroundStyle(.green)
+                }
+                if let issue = saveIssue {
+                    Text(issue).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                } else if edited {
+                    Text(model.t("Save or revert before switching repositories.", "切换仓库前请保存或还原。")).font(.caption).foregroundStyle(.secondary)
                 }
             }
-            if configured || !stage.isEmpty {
-                settings
+            Spacer(minLength: 0)
+            if edited {
+                Button(saved != baseline ? model.t("Reload", "重新载入") : model.t("Revert", "还原")) {
+                    token = ""; verified = false; model.errorMessage = ""; loadConfiguration()
+                }.disabled(model.busy)
             }
-        }.formStyle(.grouped)
+            Button(model.t("Verify and Save", "验证并保存")) {
+                var fields = draft
+                if authMode == "pat", !token.isEmpty { fields["token"] = token }
+                verified = false
+                model.perform("configure", fields)
+            }.buttonStyle(.borderedProminent).disabled(model.busy || !loaded || saveIssue != nil)
+                .keyboardShortcut("s", modifiers: .command)
+        }.padding(.horizontal).padding(.vertical, 10)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Form {
+                RepositoryConnections(model: model).disabled(setupActive || edited)
+                if let selected = current {
+                    Section(model.t("Runner Pool", "Runner 池")) {
+                        PoolAssignment(model: model, repository: selected)
+                        if selected.poolID == "none" {
+                            Text(model.t("Choose a pool to allow devices to receive jobs from this repository.", "请选择设备池，允许成员接收此仓库的任务。"))
+                                .foregroundStyle(.secondary)
+                        }
+                        Button(model.t("Manage Runner Pools…", "管理 Runner 池…")) { model.navigate(.pools) }
+                    }
+                }
+                if configured || !stage.isEmpty { settings }
+            }.formStyle(.grouped).disabled(model.busy)
+            if configured || !stage.isEmpty { Divider(); saveBar }
+        }
         .onAppear { loadConfiguration() }
-        .onChange(of: model.status.value("auth_mode")) { _, _ in token = ""; loadConfiguration() }
-        .onChange(of: model.status.flag("trusted_branches")) { _, enabled in trustedBranches = enabled }
-        .onChange(of: model.status.value("default_arch")) { previous, current in
-            if arch == previous { arch = current }
+        .onDisappear { model.repositoryEdited = false; token = "" }
+        .onChange(of: edited) { _, dirty in
+            model.repositoryEdited = dirty
+            if dirty { verified = false }
+        }
+        .onChange(of: saved) { _, _ in
+            if !edited { verified = false; loadConfiguration() }
         }
         .onChange(of: authMode) { _, mode in showPAT = mode == "pat"; token = "" }
         .onChange(of: model.resultRevision) { _,_ in
             if model.lastCommand == "configure" {
-                token = ""; loadConfiguration(model.result)
+                token = ""; loadConfiguration(model.result); verified = true
             }
         }
         .sheet(isPresented: $showWorkflows) { WorkflowSheet(model: model) }
@@ -2162,27 +2404,24 @@ private struct CoordinatorRepository: View {
                 Text(model.t("Memory (MiB)", "内存 (MiB)")); Spacer()
                 TextField("MiB", value: $memory, format: .number.grouping(.never)).frame(width: 82)
                 Stepper("MiB", value: $memory, in: 1024...1048576, step: 256).labelsHidden()
+                Menu(model.t("Presets", "常用规格")) {
+                    ForEach([2, 3, 4, 8, 16, 32], id: \.self) { gib in
+                        Button("\(gib) GiB") { memory = gib * 1024 }
+                    }
+                }.fixedSize()
             }
             Toggle(model.t("Retry once on another device after a runner disconnects", "设备中途掉线时在其他设备重新运行一次"), isOn: $retry)
             Text(model.t("Use runs-on: sparemill for these defaults. Request a specific size with sparemill-4cpu-8gib.", "普通任务使用 runs-on: sparemill。如需指定规格，可填写 sparemill-4cpu-8gib。")).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
         if configured {
-            WorkflowOptions(model: model, hosted: $hosted, smart: $smartFallback, docker: $docker)
-        }
-        Section {
-            Button(model.t("Verify and Save", "验证并保存")) {
-                var fields = ["repository":repo, "cpus":String(cpus), "memory_mib":String(memory), "default_arch":arch,
-                              "trusted_branches":String(trustedBranches), "auto_retry_runner_loss":String(retry),
-                              "hosted_fallback":String(hosted), "smart_fallback":String(smartFallback), "docker":String(docker)]
-                fields["auth_mode"] = authMode
-                if authMode == "pat", !token.isEmpty { fields["token"] = token }
-                model.perform("configure", fields)
-            }.buttonStyle(.borderedProminent)
-                .disabled(model.busy || !loaded || repository.count != 2 || (authMode == "pat" && !model.status.flag("has_pat") && token.isEmpty) || setupActive || !(1...256).contains(cpus) || !(1024...1048576).contains(memory))
+            WorkflowOptions(model: model, hosted: $hosted, smart: $smartFallback, trustedBranches: trustedBranches, docker: $docker)
         }
         if configured {
             Section(model.t("Workflows", "工作流")) {
-                Button(model.t("Review repository workflows…", "查看仓库工作流…")) { showWorkflows = true }
+                Button(model.t("Review repository workflows…", "查看仓库工作流…")) {
+                    model.errorMessage = ""
+                    showWorkflows = true
+                }
             }
         }
     }
@@ -2199,6 +2438,8 @@ private struct CoordinatorRepository: View {
         hosted = data.flag("hosted_fallback")
         smartFallback = data.flag("smart_fallback")
         docker = data.flag("docker")
+        baseline = saved
+        model.repositoryEdited = false
         loaded = true
     }
 }
@@ -2211,14 +2452,35 @@ private struct WorkflowSheet: View {
     @State private var selected: DataRow?
     @State private var source = ""
     @State private var page = 1
+    @State private var requestedPage = 1
+    @State private var usedPaste = false
     var initialFile: DataRow? = nil
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text(model.t("Connect your workflows", "接入工作流")).font(.title2.bold())
-            if !model.errorMessage.isEmpty { Text(model.errorMessage).foregroundStyle(.red) }
-            if let file = selected {
+            if !model.errorMessage.isEmpty {
                 HStack {
-                    Button { selected = nil; review = [:]; source = ""; if catalog.isEmpty { fetch(1) } } label: { Label(model.t("Workflows", "工作流"), systemImage: "chevron.backward") }
+                    Text(model.errorMessage).foregroundStyle(.red).textSelection(.enabled)
+                    Spacer()
+                    Button(model.t("Try Again", "重试")) {
+                        if let file = selected { analyze(file, pasted: usedPaste) }
+                        else { fetch(requestedPage) }
+                    }.disabled(model.busy)
+                }
+            }
+            if let file = selected {
+                if model.status.flag("smart_fallback") {
+                    Label(model.t("The labels below run locally only. To allow GitHub-hosted jobs, use the Smart Fallback example in Repositories.",
+                                  "以下标签仅在本地运行。若需 GitHub 托管兜底，请使用「仓库」中的智能兜底示例。"),
+                          systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+                }
+                HStack {
+                    Button {
+                        model.errorMessage = ""
+                        selected = nil; review = [:]; source = ""
+                        if catalog.isEmpty { fetch(1) }
+                    } label: { Label(model.t("Workflows", "工作流"), systemImage: "chevron.backward") }
+                        .disabled(model.busy)
                     Text(file.record.value("name")).fontWeight(.medium)
                     Spacer()
                     GitHubLink(title: model.t("Edit on GitHub", "在 GitHub 编辑"), destination: review.value("edit_url"))
@@ -2240,19 +2502,24 @@ private struct WorkflowSheet: View {
                 DisclosureGroup(model.t("Preview pasted YAML", "预览粘贴的 YAML")) {
                     TextEditor(text: $source).font(.body.monospaced()).frame(minHeight: 84)
                     Button(model.t("Analyze locally", "在本机分析")) {
-                        model.perform("workflow-review", ["id":file.id,"source":source])
+                        analyze(file, pasted: true)
                     }.disabled(source.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
                 }
             } else {
                 List(DataRow.make(catalog.rows("workflows"))) { row in
                     Button {
-                        selected = row; review = [:]; source = ""; model.perform("workflow-review", ["id":row.id])
+                        selected = row; source = ""; analyze(row)
                     } label: {
                         HStack {
                             VStack(alignment: .leading) { Text(row.record.value("name")); Text(row.record.value("path")).font(.caption).foregroundStyle(.secondary) }
                             Spacer(); Image(systemName:"chevron.forward").foregroundStyle(.tertiary)
                         }.contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(model.busy)
+                }
+                .overlay {
+                    if !model.busy && model.errorMessage.isEmpty && catalog.rows("workflows").isEmpty {
+                        EmptyLine(icon: "doc", text: model.t("No workflows found on this page.", "本页没有工作流。"))
+                    }
                 }
                 HStack {
                     Button(model.t("Previous", "上一页")) { fetch(page-1) }.disabled(page <= 1 || model.busy)
@@ -2266,7 +2533,7 @@ private struct WorkflowSheet: View {
             }
         }.padding(22).frame(width: 600, height: 480)
         .onAppear {
-            if let file = initialFile { selected = file; model.perform("workflow-review", ["id":file.id]) }
+            if let file = initialFile { selected = file; analyze(file) }
             else { fetch(1) }
         }
         .onChange(of: model.resultRevision) { _,_ in
@@ -2274,5 +2541,16 @@ private struct WorkflowSheet: View {
             if model.lastCommand == "workflow-review" { review = model.result }
         }
     }
-    private func fetch(_ next: Int) { model.perform("workflow-catalog", ["page":String(next)]) }
+    private func fetch(_ next: Int) {
+        requestedPage = next
+        model.perform("workflow-catalog", ["page":String(next)])
+    }
+
+    private func analyze(_ file: DataRow, pasted: Bool = false) {
+        review = [:]
+        usedPaste = pasted
+        var fields = ["id":file.id]
+        if pasted { fields["source"] = source }
+        model.perform("workflow-review", fields)
+    }
 }

@@ -173,7 +173,14 @@ func (c *control) cliStatus(w http.ResponseWriter) {
 	writeCLIJSON(w, http.StatusOK, c.statusReport())
 }
 func (c *control) statusReport() map[string]any {
+	status, _ := c.statusWithRevision()
+	return status
+}
+
+func (c *control) statusWithRevision() (map[string]any, string) {
 	c.mu.RLock()
+	// Capture the revision under the same read lock as the editable fields.
+	revision := nativeSettingsRevision(c.settings)
 	cpus, mem, active := 2, 3072, 0
 	repo := c.settings.Repository
 	retry := c.settings.AutoRetryRunnerLoss
@@ -206,7 +213,7 @@ func (c *control) statusReport() map[string]any {
 		"auth_mode": mode, "app_slug": slug, "has_pat": hasPAT, "configured": configured, "repository": repo, "default_arch": arch, "cpus": cpus, "memory_mib": mem,
 		"auto_retry_runner_loss": retry, "trusted_branches": trusted, "docker": docker, "smart_fallback": smart, "smart_fallback_yaml": smartWorkflow(trusted, false), "smart_fallback_matrix_yaml": smartWorkflow(trusted, true),
 		"hosted_fallback": hosted.Enabled, "hosted": hosted, "active_leases": active, "device_count": len(c.reg.List()),
-	}
+	}, revision
 }
 
 func (c *control) cliQueue(ctx context.Context, w http.ResponseWriter) {

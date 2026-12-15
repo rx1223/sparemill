@@ -3,6 +3,7 @@ package apps
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"sync"
@@ -96,8 +97,41 @@ func (c *control) observeNative(ctx context.Context, e *coordinator.Coordinator,
 	return n.queue, n.err
 }
 
+// Use the same heartbeats, pool membership and VM requirements as the
+// scheduler. This describes devices, not the number of concurrent slots.
+// A blocked host may still have spare CPU and memory.
+func nativeReadiness(eligible []deviceapi.DeviceSnapshot, s coordinator.Settings) map[string]any {
+	blockers := make(map[string]string)
+	for _, d := range eligible {
+		switch {
+		case d.State != "available":
+			blockers[d.ID] = d.State
+		case !d.CapacityKnown:
+			blockers[d.ID] = "unknown"
+		case s.DefaultArch == "":
+			blockers[d.ID] = "pending_arch"
+		case !coordinator.MatchesArch(s.DefaultArch, d.Arch):
+			blockers[d.ID] = "different_arch"
+		case s.Docker && !d.Docker:
+			blockers[d.ID] = "docker_required"
+		case !canAcceptVM(d, s.DefaultArch, s.CPUs, s.MemoryMiB, s.Docker):
+			blockers[d.ID] = "insufficient_resources"
+		}
+	}
+	return map[string]any{"members": len(eligible), "ready": len(eligible) - len(blockers), "blockers": blockers}
+}
+
+// Include only the nonsecret repository settings sent by the native editor.
+// Heartbeats, queue activity and changes to other repositories are unrelated.
+func nativeSettingsRevision(s coordinator.Settings) string {
+	return fmt.Sprintf("%q/%q/%q/%d/%d/%t/%t/%t/%t/%t",
+		s.Repository, s.AuthMode, s.DefaultArch, s.CPUs, s.MemoryMiB,
+		s.AutoRetryRunnerLoss, s.TrustedBranches, s.Docker, s.HostedFallback, s.SmartFallback)
+}
+
 func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
-	status := c.statusReport()
+	status, revision := c.statusWithRevision()
+	status["configuration_revision"] = revision
 	if v, ok := status["hosted"].(coordinator.HostedStatus); ok {
 		v.Error = nativeText(lang, v.Error)
 		status["hosted"] = v
@@ -124,6 +158,9 @@ func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
 		data["smoke"] = c.smokeReport(c.smoke.Current(), lang)
 	}
 	if engine != nil {
+		if !paused {
+			data["readiness"] = nativeReadiness(eligible, settings)
+		}
 		c.mu.RLock()
 		if c.retired || c.engine != engine {
 			c.mu.RUnlock()
@@ -192,7 +229,18 @@ func (c *control) DesktopAction(ctx context.Context, action string, f map[string
 			return nil, e
 		}
 		options := &repositoryOptions{AutoRetryRunnerLoss: retry, TrustedBranches: trusted, Docker: docker, HostedFallback: hosted, SmartFallback: smart}
-		return nil, c.apply(coordinator.Settings{AuthMode: f["auth_mode"], Repository: f["repository"], GitHubToken: strings.TrimSpace(f["token"]), CPUs: cpus, MemoryMiB: mem, DefaultArch: f["default_arch"]}, true, options)
+		// Older windows omit the revision. Compare the editor's original
+		// snapshot and apply under one lock so a concurrent CLI edit cannot
+		// silently restore an old branch policy (or other repository setting).
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if rev, ok := f["revision"]; ok && rev != nativeSettingsRevision(c.settings) {
+			if lang == "en" {
+				return nil, errors.New("Repository settings changed elsewhere. Reload before saving.")
+			}
+			return nil, errors.New("仓库设置已在别处更改，请重新载入后再保存。")
+		}
+		return nil, c.applyLocked(coordinator.Settings{AuthMode: f["auth_mode"], Repository: f["repository"], GitHubToken: strings.TrimSpace(f["token"]), CPUs: cpus, MemoryMiB: mem, DefaultArch: f["default_arch"]}, true, options)
 	case "jobs", "devices", "invites":
 		return nil, nil
 	}

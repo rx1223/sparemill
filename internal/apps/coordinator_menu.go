@@ -26,6 +26,7 @@ func (c *control) MenuState() localui.MenuState {
 	if c.hub != nil {
 		_, active = c.connections()
 	}
+	state.ActiveWork = active
 	state.Detail = fmt.Sprintf("已配对 %d 台设备 · %d 个运行中租约", len(c.reg.List()), active)
 	return state
 }

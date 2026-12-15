@@ -1,0 +1,93 @@
+@main
+enum RunnerModelChecks {
+    static func main() {
+        let checks: [(String, String, RunnerInvitation.Issue?)] = [
+            ("", "", .empty), ("  https://example.test:8787\n  test-code  ", "", nil),
+            ("http://localhost:8787 code", "", nil), ("http://127.0.0.1:8787 code", "", nil),
+            ("http://[::1]:8787 code", "", nil), ("code", "https://example.test", nil),
+            ("code", "", .needsAddress), ("https://example.test", "", .missingCode),
+            ("http://example.test code", "", .invalidAddress),
+            ("https://u:p@example.test code", "", .invalidAddress),
+            ("https://example.test?q=1 code", "", .invalidAddress),
+            ("https://example.test/foo code", "", .invalidAddress),
+            ("https://example.test:80000 code", "", .invalidAddress),
+            ("https://example.test code extra", "", .invalid),
+            ("https://example.test code", "http://other.test", nil),
+        ]
+        for (raw, url, expected) in checks {
+            let value = RunnerInvitation(raw, fallback: url)
+            precondition(value.issue == expected, raw)
+        }
+        precondition(RunnerInvitation("https://example.test code", fallback: "").matches("https://EXAMPLE.TEST/"))
+        precondition(!RunnerInvitation("https://example.test code", fallback: "").matches("https://other.test"))
+        print("Invitation parsing: \(checks.count) inputs and replacement checks passed.")
+        let values = [0, 1, 255, 512, 1024, 1025, 16385, 32768, 65536, 123456, 1_048_576]
+        for value in values {
+            let text = RunnerResourceEdits.memoryInput(value)
+            precondition(RunnerResourceEdits.parseMemory(text, max: value) == value, text)
+        }
+        for value in ["1.3", "-1", "15", "", "e"] {
+            precondition(RunnerResourceEdits.parseCPU(value, max: 12) == nil)
+        }
+        for value in ["", "-1", "..", ".", "inf", "NaN", "1e-10", "128", "1,2"] {
+            precondition(RunnerResourceEdits.parseMemory(value, max: 32768) == nil)
+        }
+        precondition(RunnerResourceEdits.parseMemory("4.5", max: 32768) == 4608)
+        print("Resource validation: invalid values and MiB round trips passed.")
+        let edits = RunnerResourceEdits()
+        var saved = RunnerPolicy([
+            "reserve_cpu": 4, "reserve_memory_mib": 32768, "max_runners": 4, "schedule": "weekdays@22:30-07:00",
+        ])
+        edits.update(saved)
+        precondition(
+            edits.cpuText == "4" && edits.memoryText == "32" && edits.draft.hours.schedule == "weekdays@22:30-07:00"
+        )
+        edits.cpuText = "5"
+        edits.draft.cpu = 5
+        saved.slots = 2
+        edits.update(saved)
+        precondition(edits.draft.slots == 2 && edits.draft.cpu == 5 && !edits.conflict)
+        saved.cpu = 3
+        edits.update(saved)
+        precondition(edits.draft.cpu == 5 && edits.conflict)
+        edits.revert(saved)
+        precondition(edits.draft.cpu == 3 && !edits.conflict)
+        precondition(!edits.hasChanges)
+        edits.cpuText = ""
+        precondition(edits.hasChanges)
+        edits.revert(saved)
+        var commands: [String] = []
+        let model = NativePanelModel(role: "runner", send: { op, _ in commands.append(op) })
+        let state: [String: Any] = ["reserve_cpu": 4, "reserve_memory_mib": 8192, "max_runners": 2]
+        model.runnerEdits.sync(state)
+        model.navigate(.resources)
+        model.runnerEdits.cpuText = "5"
+        model.runnerEdits.draft.cpu = 5
+        model.navigate(.connection)
+        model.runnerEdits.sync(state)
+        model.navigate(.resources)
+        precondition(model.runnerEdits.hasChanges && model.runnerEdits.cpuText == "5")
+        model.confirmRestartIfIdle(hidden: true)
+        precondition(commands.isEmpty && !model.preparingRestart)
+        var accepted = state
+        accepted["reserve_cpu"] = 5
+        model.runnerEdits.sync(accepted)
+        precondition(!model.runnerEdits.hasChanges && model.runnerEdits.cpuText == "5")
+        model.confirmRestartIfIdle(hidden: true)
+        precondition(commands == ["update-confirm"] && model.preparingRestart)
+        model.confirmRestartIfIdle(hidden: true)
+        precondition(commands.count == 1)
+        model.receive(["command": "update-confirm", "update_ready": false])
+        precondition(!model.busy)
+        print("Draft, conflict, pane switch, save and reset passed.")
+        let status = LocalRunnerActivity(
+            [
+                "stage": "running", "running_count": 2, "max_runners": 4, "elapsed_seconds": 3599,
+                "allocated_cpu": 4, "allocated_memory_mib": 6144,
+            ], now: Date(timeIntervalSince1970: 3600))!
+        precondition(
+            status.count == "2 / 4" && status.allocation == "4 vCPU · 6 GiB"
+                && status.duration(at: Date(timeIntervalSince1970: 3601)) == "01:00:00")
+        print("Concurrent VM summary passed.")
+    }
+}

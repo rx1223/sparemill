@@ -2,11 +2,13 @@ package apps
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/rx1223/sparemill/internal/cli"
@@ -56,6 +58,7 @@ func writeCLIError(w http.ResponseWriter, status int, err error) {
 }
 
 type runnerSnapshot struct {
+	VMCapacity         *worker.VMCapacity     `json:"vm_capacity,omitempty"`
 	LocalActivity      localui.RunnerActivity `json:"local_activity"`
 	Connections        []runnerConnectionView `json:"connections"`
 	ResumeAt           *time.Time             `json:"resume_at,omitempty"`
@@ -156,8 +159,15 @@ func (a *runnerApp) snapshot() runnerSnapshot {
 	cpu, total, available, err := worker.Capacity()
 	shareCPU, shareMemory := worker.Remaining(cpu, total, available, p.Resources, status)
 	state := runnerState(phase, status.State, failed)
+	var capacity *worker.VMCapacity
+	// Native Mac status can stat the VM volume directly. Avoid spawning the
+	// Linux systemd lookup on a six-second CLI or browser polling loop.
+	if runtime.GOOS == "darwin" && err == nil {
+		v := worker.EstimateCapacity(context.Background(), cpu, total, available, p.Resources, status)
+		capacity = &v
+	}
 	return runnerSnapshot{
-		Connections: connections, LocalActivity: p.localActivity(phase, status, time.Now()), MaxRunners: p.Resources.Limit(),
+		VMCapacity: capacity, Connections: connections, LocalActivity: p.localActivity(phase, status, time.Now()), MaxRunners: p.Resources.Limit(),
 		ResumeAt: p.ResumeAt,
 		phase:    phase, State: state, Activity: runnerActivity(state, status.State), Message: status.Message, MultipassState: multipassState,
 		Paired: p.Token != "", Name: p.Name, CoordinatorURL: p.CoordinatorURL,

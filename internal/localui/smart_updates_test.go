@@ -206,3 +206,60 @@ func TestSmartUpdateSaveFailureRestoresAdmission(t *testing.T) {
 		t.Fatal("did not keep the running session on storage failure", u.view)
 	}
 }
+
+func TestDraftDefersAutomaticRestartWithoutHoldingJobs(t *testing.T) {
+	for _, role := range []string{"runner", "coordinator"} {
+		t.Run(role, func(t *testing.T) {
+			dir := t.TempDir()
+			language, err := newLanguagePreference(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := &upgradeFixture{menuFixture: menuFixture{MenuState{Role: role}}}
+			u := newDesktopUpdates(context.Background(), role, dir, nil, nil)
+			defer u.close()
+			u.view.Staged, u.view.Target = true, "99.0.0"
+			h := desktopCommands(f, language, u, nil)
+			poll := func(cmd string, editing bool) MenuState {
+				t.Helper()
+				input := desktopRequest{Command: cmd}
+				if editing {
+					input.Fields = map[string]string{"editing": "true"}
+				}
+				b, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequest("POST", "/cli/desktop", strings.NewReader(string(b))))
+				var s MenuState
+				if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &s) != nil || s.Error != "" || s.Command != cmd {
+					t.Fatal(w.Body.String())
+				}
+				return s
+			}
+			for _, cmd := range []string{"refresh", "status", "update-confirm"} {
+				if !poll("status", false).UpdateReady || !f.drain {
+					t.Fatal("clean poll did not resume")
+				}
+				if s := poll(cmd, true); s.UpdateReady || s.Detail == "" || f.drain || u.view.Postponed || u.committed {
+					t.Fatal(cmd, s)
+				}
+			}
+			// A new job can start during editing. Always recheck when the draft is resolved.
+			f.jobs = 1
+			if poll("update-confirm", false).UpdateReady || !f.drain {
+				t.Fatal("confirmation ignored a new job")
+			}
+			f.jobs = 0
+			if !poll("update-confirm", false).UpdateReady || u.committed {
+				t.Fatal("bridge must still recheck at commit")
+			}
+			poll("update-later", false)
+			poll("refresh", true)
+			if poll("status", false).UpdateReady || f.drain {
+				t.Fatal("editing cleared explicit postpone")
+			}
+		})
+	}
+}
