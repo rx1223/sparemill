@@ -1,0 +1,37 @@
+name: Check published Mac release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A release runs on a tag, while our Pages environment only accepts main.
+# A successful run wakes the Pages workflow on the default branch.
+jobs:
+  check:
+    if: github.repository_id == '1497099499' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Confirm the latest stable release has both Mac feeds and archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISHED_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          for _ in {1..6}; do
+            if gh api "repos/$GITHUB_REPOSITORY/releases/latest" |
+              jq -e --arg tag "$PUBLISHED_TAG" '
+                (.tag_name == $tag or $tag == "") and
+                (["appcast-coordinator.xml", "appcast-runner.xml",
+                  "sparemill-coordinator-macos-universal.zip", "sparemill-runner-macos-universal.zip"]
+                 - [.assets[] | select(.state == "uploaded") | .name] | length == 0)
+              ' >/dev/null; then
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::The latest stable release is missing or incomplete. Keeping the previous update feeds."
+          exit 1

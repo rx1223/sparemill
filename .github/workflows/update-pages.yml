@@ -1,8 +1,9 @@
 name: Publish signed Mac updates
 
 on:
-  release:
-    types: [published]
+  workflow_run:
+    workflows: [Check published Mac release]
+    types: [completed]
   workflow_dispatch:
 
 # Always deploy the latest stable release, even on a delayed run or re-run.
@@ -14,7 +15,14 @@ permissions: {}
 
 jobs:
   build:
-    if: github.repository_id == '1497099499' && (github.event_name == 'workflow_dispatch' || !github.event.release.prerelease)
+    # Use only main and the public release. No upstream artifacts or code are trusted.
+    if: >-
+      github.repository_id == '1497099499' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        (github.event.workflow_run.event == 'release' ||
+         (github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.head_branch == 'main'))))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
