@@ -1,0 +1,183 @@
+{{define "content"}}
+<h1>Share my computer</h1>
+{{if .Paired}}<p class="muted">{{.Name}} · Primary Coordinator · {{.URL}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{tr .Error}}</p>{{end}}
+{{if .Confirmation}}<p class="notice" role="status">{{tr .Confirmation}}</p>{{end}}
+
+{{if .Paired}}
+<section class="card" id="sharing-state" data-phase="{{.Phase}}" data-repair="{{.ShowRepair}}" data-primary="{{range .Connections}}{{if .Selected}}{{.ID}}{{end}}{{end}}">
+  <div id="local-activity">
+    <div class="row"><h2>Sharing status</h2><span class="pill">{{tr .State}}</span></div>
+    {{with .LocalActivity}}
+    <div class="row" style="font-variant-numeric:tabular-nums">
+      <p>Local runners active <strong>{{.RunningCount}} / {{.MaxRunners}}</strong></p>
+      {{if eq .Stage "running"}}<p>{{if gt .RunningCount 1}}Longest elapsed{{else}}Elapsed{{end}} <strong role="timer" data-elapsed="{{.ElapsedSeconds}}">{{.ElapsedLabel}}</strong></p>{{end}}
+      {{if .AllocatedCPU}}<p>{{if gt .MaxRunners 1}}Total VM allocation{{else}}Allocated to VM{{end}} <strong>{{.AllocatedCPU}} vCPU · {{.AllocatedMemoryLabel}}</strong></p>{{end}}
+    </div>
+    {{end}}
+    {{if .Message}}<p role="status">{{tr .Message}}</p>{{end}}
+  </div>
+  <p id="activity-unavailable" class="muted" role="status" hidden>Local activity is temporarily unavailable. Retrying…</p>
+  {{if .ResumeLabel}}<p role="status">Sharing resumes at <strong>{{.ResumeLabel}}</strong> local time. If a job is still finishing, sharing resumes once it finishes.</p>{{end}}
+  {{if and (not .Error) .NextAction (ne .NextAction .Message)}}<p class="notice" role="status">{{tr .NextAction}}</p>{{end}}
+  <div class="row">
+    {{if .CanStart}}<form method="post" action="/start"><button>{{if .ResumeLabel}}Resume sharing now{{else}}Start sharing{{end}}</button></form>{{end}}
+    {{if .CanPause}}<form method="post" action="/pause" class="row"><button name="for" value="1h">Pause for one hour</button><button name="until" value="tomorrow" class="secondary">Pause until 9 AM tomorrow</button><button class="secondary">Pause new jobs</button></form>{{end}}
+    {{if .ResumeLabel}}<form method="post" action="/pause"><button class="secondary">Cancel timer and stay paused</button></form>{{end}}
+    {{if .Retry}}<form method="post" action="/recover"><button>Retry cleanup</button></form>{{end}}
+    <a href="/">Refresh status</a>
+  </div>
+  {{if .CanPause}}<p class="muted">Runner keeps sharing when you close this page. Pausing new jobs lets the current job finish.</p>{{end}}
+</section>
+{{end}}
+
+{{if .Connections}}
+<section class="card" id="connections">
+  <h2>Team connections</h2>
+  <p class="muted">All teams share this computer’s CPU and memory limits. Lowering the limit lets active jobs finish. Switching keeps other teams enabled.</p>
+  <div id="team-list">
+  {{range .Connections}}
+  <article style="overflow-wrap:anywhere">
+    <h3>{{.CoordinatorURL}} {{if .Selected}}<span class="pill">Primary</span>{{end}}</h3>
+    <p>{{.Name}} · {{if .Draining}}Disconnecting after cleanup{{else if .Paused}}Paused{{else}}Enabled{{end}}{{if .Busy}} · Job in progress{{end}}</p>
+    <p class="muted">{{if eq .CoordinatorState "connected"}}Connected{{else if eq .CoordinatorState "unreachable"}}Unreachable{{else if eq .CoordinatorState "access_denied"}}Access denied{{else if eq .CoordinatorState "unexpected_response"}}Unexpected response{{else}}Waiting for a check{{end}}{{if .LastHeartbeat}} · Last check <time datetime="{{.LastHeartbeat}}">{{.LastHeartbeat}}</time>{{end}}</p>
+    {{if and (not .Selected) .ConnectionHint}}<p class="notice">{{tr .ConnectionHint}}</p>{{end}}
+    {{if not .Draining}}
+    <form method="post" action="/connection">
+      <input type="hidden" name="id" value="{{.ID}}">
+      {{if not .Selected}}<button name="action" value="switch">Make primary</button>{{end}}
+      {{if .Paused}}<button name="action" value="resume">Resume this team</button>{{else}}<button class="secondary" name="action" value="pause">Pause this team</button>{{end}}
+    </form>
+    <details><summary>Disconnect team…</summary>
+      <form method="post" action="/connection">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <p>Runner waits for the current job and cleanup to finish. Reconnecting requires a new invitation. The administrator can revoke this device on the Coordinator.</p>
+        <label><input type="checkbox" required> Remove the local pairing with {{.CoordinatorURL}}</label>
+        <button class="secondary" name="action" value="disconnect">Confirm disconnect</button>
+      </form>
+    </details>
+    {{end}}
+    <hr>
+  </article>
+  {{end}}
+  </div>
+  <details id="add-team"><summary>Add a Coordinator</summary>
+    {{if .ResumeLabel}}<p>Cancel the scheduled restart before adding another team.</p>
+    {{else if or .CanPair .CanPause}}
+    <form method="post" action="/pair" id="team-add">
+      <input type="hidden" name="add" value="true">
+      <label>New team invitation<input name="code" type="password" autocomplete="off" required spellcheck="false" aria-describedby="add-preview" placeholder="Paste the full invitation from the team administrator"></label>
+      <button type="button" class="secondary" id="paste-add" hidden>Paste invitation from clipboard</button>
+      <span id="add-preview" role="status"></span>
+      <details><summary>Device name and separate pairing code</summary>
+        <label>Device name<input name="name" value="{{.Name}}" maxlength="100"></label>
+        <label>Coordinator address for a separate code<input name="url" type="url" placeholder="https://ci.example.ts.net"></label>
+      </details>
+      <p>This keeps every existing pairing.{{if .CanPause}} The new team can send jobs as soon as you pair.{{end}}</p>
+      <button>Add Coordinator</button>
+    </form>
+    {{else}}<p>Finish cleanup before adding a team.</p>{{end}}
+  </details>
+</section>
+{{end}}
+
+{{if .CanPair}}
+{{if .Paired}}<details class="card" id="repair-device" {{if .ShowRepair}}open{{end}}><summary>Replace the primary pairing</summary><p>A new invitation here replaces {{.URL}}. Use Add a Coordinator to keep both pairings.</p>{{else}}<section class="card"><h2>Join your team</h2>
+  <p>Connect to your company network or VPN, then paste the full invitation from your administrator.</p>{{end}}
+  <form method="post" action="/pair" id="team-pair">
+    {{range .Connections}}{{if .Selected}}<input type="hidden" name="connection_id" value="{{.ID}}">{{end}}{{else}}<input type="hidden" name="add" value="true">{{end}}
+    <label>Team invitation<input name="code" type="password" autocomplete="off" spellcheck="false" placeholder="Paste the address and pairing code" required aria-describedby="invite-preview"></label>
+    <button type="button" class="secondary" id="paste-invite" hidden>Paste invitation from clipboard</button>
+    <span id="invite-preview" role="status"></span>
+    <details>
+      <summary>Optional settings for the device name or a separate pairing code</summary>
+      <label>Device name<input name="name" value="{{.Name}}" maxlength="100" placeholder="Use this computer’s name"></label>
+      <label>Coordinator address<input name="url" type="url" value="{{.URL}}" placeholder="https://ci.example.ts.net"></label>
+      <p class="muted">If you received the address and pairing code separately, enter the address here and paste the code in the Team invitation field.</p>
+    </details>
+    {{if .Paired}}<button>Connect with new pairing code</button>{{else}}
+    {{if .CapacityKnown}}<p class="muted">Runner reserves {{.ReserveCPUs}} logical CPUs and {{printf "%.1f" .ReserveGiB}} GiB of memory for you. You can change these in Resource settings.</p>{{end}}
+    <div class="row">
+      <button class="secondary" type="submit">Pair only</button>
+      <button type="submit" name="share" value="start">Pair and start sharing</button>
+    </div>
+    {{end}}
+  </form>
+{{if .Paired}}</details>{{else}}</section>{{end}}
+{{end}}
+
+{{if .Idle}}
+{{$needsSetup := or (eq .MultipassState "missing") (eq .MultipassState "unavailable") (eq .MultipassState "access_denied")}}
+{{if $needsSetup}}<section class="card" aria-label="Runtime environment">{{else}}<details class="card"><summary>Runtime environment{{if eq .MultipassState "ready"}} · Ready{{end}}</summary>{{end}}
+  {{if eq .MultipassState "missing"}}
+  <h2>Set up this computer to run jobs</h2>
+  <p>Multipass creates a temporary virtual machine for each job.{{if not .Paired}} Choose Pair only to connect now and start sharing when setup is complete.{{end}}</p>
+  {{if .MacOS}}
+  <p><a href="https://canonical.com/multipass/download/macos" target="_blank" rel="noreferrer">Download the macOS installer</a>, open the .pkg file, and follow the prompts.</p>
+  {{else}}
+  <p><a href="https://snapcraft.io/multipass" target="_blank" rel="noreferrer">Get Multipass from the Snap Store</a>. On desktops that support Snap, you can also use the software store.</p>
+  {{end}}
+  {{else if eq .MultipassState "access_denied"}}
+  <h2>This account needs access to Multipass</h2>
+  <p>Ask your administrator to grant Multipass access to the account you use for Runner, then select Check again.</p>
+  {{else if eq .MultipassState "unavailable"}}
+  <h2>The Multipass service is unavailable</h2>
+  <p>Ask IT to check that Multipass is running and that your account can use it, then select Check again.</p>
+  {{else if eq .MultipassState "ready"}}
+  <p>Multipass was ready at the last check. Runner checks again when sharing starts.</p>
+  {{else}}
+  <p>Multipass is installed. You can check it now or let Runner check when sharing starts.</p>
+  {{end}}
+  <form method="post" action="/check-runtime"><button class="secondary">{{if eq .MultipassState "unchecked"}}Check environment{{else}}Check again{{end}}</button></form>
+{{if $needsSetup}}</section>{{else}}</details>{{end}}
+{{end}}
+
+<details class="card" id="runner-resources">
+  <summary>Resource settings{{if and .Paired .CapacityKnown}} · Reserve {{.ReserveCPUs}} CPUs and {{printf "%.1f" .ReserveGiB}} GiB of memory{{end}}</summary>
+  {{if .CapacityKnown}}
+  <p>This computer has {{.CPUs}} logical CPUs and about {{printf "%.1f" .TotalGiB}} GiB of memory. With these settings and the memory currently available, it can share {{.OfferCPUs}} vCPUs and about {{printf "%.1f" .OfferGiB}} GiB.</p>
+  <form method="post" action="/settings">
+    <div class="row">
+      <label>CPUs to keep for this computer<input name="cpus" type="number" min="0" max="{{.CPUs}}" value="{{.ReserveCPUs}}" required></label>
+      <label>Memory to keep (GiB)<input name="memoryGiB" type="number" min="0" max="{{.TotalGiB}}" value="{{.ReserveGiB}}" step="any" required></label>
+    </div>
+    <p class="muted">A larger reserve leaves less capacity for jobs. For example, entering 8 keeps 8 GiB for this computer. Runner also sets aside memory for virtualization.</p>
+    <label><input type="checkbox" name="onlyOnAC" {{if .OnlyOnAC}}checked{{end}}> Accept new jobs only on external power</label>
+    <input type="hidden" name="onlyOnAC" value="off">
+    <p class="muted">Runner checks the VM storage volume for free space before each job. An active job can finish if the power source changes.</p>
+    <label>Maximum parallel VMs across all teams (1–4)<input type="number" name="max_runners" min="1" max="4" value="{{.MaxRunners}}" required></label>
+    <label><input type="checkbox" name="idleOnly" {{if .IdleOnly}}checked{{end}}> Accept new jobs only after 15 minutes of inactivity</label>
+    <input type="hidden" name="idleOnly" value="off">
+    <p class="muted">{{if .MacOS}}Inactivity is measured from the last keyboard, mouse, or other input.{{else}}Inactivity is measured from when your desktop reports that this computer is idle.{{end}}</p>
+    <div class="row">
+      <label>When to accept jobs<select id="schedule-days" name="scheduleDays" aria-controls="schedule-hours">
+        <option value="off" {{if not .Window.Days}}selected{{end}}>Any time</option>
+        <option value="daily" {{if eq .Window.Days "daily"}}selected{{end}}>Daily schedule</option>
+        <option value="weekdays" {{if eq .Window.Days "weekdays"}}selected{{end}}>Monday to Friday</option>
+      </select></label>
+      <div id="schedule-hours"><div class="row">
+        <label>Start (local time)<input type="time" name="scheduleStart" value="{{.Window.Start}}"></label>
+        <label>End (local time)<input type="time" name="scheduleEnd" value="{{.Window.End}}"></label>
+      </div></div>
+    </div>
+    <p class="muted">A schedule that crosses midnight belongs to its starting day. Changes to resources, schedule, and inactivity settings apply to the next job.</p>
+    <button class="secondary">Save resource settings</button>
+  </form>
+  {{else}}<p class="error">Runner could not read this computer’s capacity. Refresh the page or ask IT to check that your system supports this release for macOS or Linux.</p>{{end}}
+</details>
+
+<details class="card" id="runner-diagnostics">
+  <summary>Diagnostics for IT</summary>
+  <p>Copy the pairing, connection, and resource checks for your administrator. Diagnostics omit device names, network addresses, invitation codes, and tokens.</p>
+  <pre id="diagnostics-content" tabindex="0">{{.DiagnosticJSON}}</pre>
+  <button id="copy-diagnostics" type="button" class="secondary">Copy diagnostics</button>
+  <span id="diagnostics-copy-result" role="status"></span>
+</details>
+<script defer src="/runner-diagnostics.js"></script>
+
+<p><a href="/updates">Software updates</a></p>
+<details class="card"><summary>Quit Runner</summary><form method="post" action="/quit">
+  <p class="muted">Closing this panel keeps Runner active in the background. Quitting Runner interrupts its current job.</p>
+  <button class="secondary">Quit Runner</button>
+</form></details>
+{{end}}

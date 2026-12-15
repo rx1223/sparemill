@@ -1,0 +1,28 @@
+{{define "content"}}
+<p><a href="/#smoke-test">Back to Coordinator</a></p>
+<h1>Smoke workflow</h1>
+<p>{{.Repository}}{{if .Branch}} · Default branch <code>{{.Branch}}</code>{{end}}</p>
+{{if .Err}}
+<p class="error" role="alert">Could not check the workflow. {{tr .Err}}</p>
+<p>Confirm that GitHub Actions is enabled, then check the token's Actions read permission in <a href="/#repo-setup">repository settings</a>.</p>
+{{else if eq .Status "ready"}}
+<p class="notice">GitHub recognizes the SpareMill smoke workflow and it is enabled.</p>
+<p>Turn on sharing on an employee device, then <a href="/#smoke-test">run a smoke test</a>. The token needs Actions read and write access to dispatch the job.</p>
+<p><a href="{{.FileURL}}" target="_blank" rel="noreferrer">View workflow file on GitHub</a></p>
+{{else if eq .Status "missing"}}
+<p>GitHub Actions has not found <code>.github/workflows/smoke.yml</code>. Use a GitHub account that can commit workflow files.</p>
+<ol><li><a href="{{.FileURL}}" target="_blank" rel="noreferrer">Check the file path</a>. If a file already exists, review its contents and the repository's Actions settings.</li>
+<li>If the path is empty, <a href="{{.NewFileURL}}" target="_blank" rel="noreferrer">open the prefilled workflow in GitHub</a>. Review the path and contents, then select <b>Commit changes</b>. For a protected branch, open a pull request and merge it into <code>{{.Branch}}</code>.</li>
+<li>Return here and <a href="/smoke/setup">check again</a>.</li></ol>
+{{else if eq .Status "disabled"}}
+<p>The workflow is disabled. <a href="{{.ActionsURL}}" target="_blank" rel="noreferrer">Enable it on GitHub</a>, then <a href="/smoke/setup">check again</a>.</p>
+{{else}}
+<p>The workflow differs from SpareMill’s template. <a href="{{.FileURL}}" target="_blank" rel="noreferrer">Review the existing file</a> against the template below. If it needs changes, ask a repository maintainer to commit them and <a href="/smoke/setup">check again</a>.</p>
+{{end}}
+{{if .Err}}<p><a href="/smoke/setup">Check again</a></p>{{end}}
+<details class="card"><summary>View or copy the full template</summary>
+<p>If the GitHub editor opens empty, copy the YAML below or <a href="/smoke/workflow.yml" download="smoke.yml">download smoke.yml</a>.</p>
+<pre id="workflow-yaml">{{.Template}}</pre><button class="secondary" type="button" id="copy-workflow">Copy YAML</button> <span id="copy-workflow-result" role="status"></span>
+</details>
+<script defer src="/coordinator-invite.js"></script>
+{{end}}

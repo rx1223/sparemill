@@ -1,0 +1,74 @@
+name: SpareMill smoke test
+run-name: SpareMill smoke ${{ inputs.check_id || github.run_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      check_id:
+        description: Optional coordinator check ID
+        type: string
+        required: false
+      pool:
+        description: SpareMill runner pool
+        type: choice
+        required: true
+        default: sparemill
+        options:
+          - sparemill
+          - sparemill-arm64
+          - sparemill-x64
+          - local-ci-arm64
+          - local-ci-x64
+
+permissions: {}
+
+jobs:
+  smoke:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ${{ inputs.pool }}
+    timeout-minutes: 5
+    env:
+      POOL: ${{ inputs.pool }}
+    steps:
+      - name: Check the guest
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_OS" = Linux
+          test "$RUNNER_ENVIRONMENT" = self-hosted
+          echo "Guest architecture: $(uname -m)"
+          case "$POOL" in
+            sparemill) case "$(uname -m)" in aarch64|x86_64) ;; *) exit 1 ;; esac ;;
+            sparemill-arm64|local-ci-arm64) test "$(uname -m)" = aarch64 ;;
+            sparemill-x64|local-ci-x64) test "$(uname -m)" = x86_64 ;;
+            *) exit 1 ;;
+          esac
+          test "$(id -u)" -ne 0
+          test "$(id -un)" = ci
+          if sudo -n true 2>/dev/null; then
+            echo "The job account has passwordless sudo." >&2
+            exit 1
+          fi
+          test -w "$RUNNER_TEMP"
+          test -w "$GITHUB_WORKSPACE"
+          test ! -S /var/run/docker.sock
+
+      - name: Build and test a Python module
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$(mktemp -d "$RUNNER_TEMP/smoke.XXXXXXXX")"
+          cat > example.py <<'PYTHON'
+          def add(a, b):
+              return a + b
+          PYTHON
+          cat > test_example.py <<'PYTHON'
+          import unittest
+          from example import add
+
+          class ExampleTest(unittest.TestCase):
+              def test_add(self):
+                  self.assertEqual(add(19, 23), 42)
+          PYTHON
+          python3 -m compileall -q .
+          python3 -m unittest -v

@@ -1,0 +1,20 @@
+/dist/
+.DS_Store
+
+# Local profiles and job receipts when --data-dir points inside a checkout.
+github-app-keys/
+github-app-pending.json
+*.pem
+release-source.json
+coordinator-leases.json
+job-history-*.json
+lease-evidence.json
+smoke-test.json
+active-vm.json
+interrupted-runner.json
+purged-vm.json
+runner.json
+devices.json
+panel.json
+settings.json
+!.vscode/settings.json

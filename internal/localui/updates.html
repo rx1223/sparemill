@@ -1,0 +1,15 @@
+{{define "content"}}
+<p><a href="/">返回首页</a></p><h1>软件更新</h1>
+<p>当前版本 <strong>{{.Version}}</strong> · <a href="https://github.com/rx1223/sparemill/releases" target="_blank" rel="noreferrer">在 GitHub 查看余力发布记录</a></p>
+{{if .Available}}
+<p>开启自动更新后，余力会在启动时及每 6 小时检查 GitHub 上的新版。通过签名验证后，更新会在退出应用时安装。</p>
+{{template "update-status" .}}
+<form method="post" action="/updates">
+{{if .Automatic}}<p>自动更新已开启。</p><button class="secondary" name="action" value="disable">关闭自动更新</button>{{else}}<p>自动更新已关闭。</p><button name="action" value="enable">开启自动更新</button>{{end}}
+</form>
+<p class="muted">系统要求管理员授权时，请点「立即检查更新」并按提示操作。</p>
+<script defer src="/updates.js"></script>
+{{else}}<p>自动更新适用于 Mac 应用。Linux 和单独运行的可执行文件请从 GitHub 发布页下载新版。</p>{{end}}
+{{end}}
+{{define "update-status"}}<section class="card" id="update-status" data-busy="{{.Busy}}"><h2>更新状态</h2>{{if .Message}}<p role="status">{{.Message}}</p>{{end}}{{if .LastCheck}}<p class="muted">上次检查 {{.LastCheck}}</p>{{end}}
+<form method="post" action="/updates"><button class="secondary" name="action" value="check" {{if or .Busy .Staged}}disabled{{end}}>立即检查更新</button></form></section>{{end}}

@@ -1,0 +1,394 @@
+{{define "content"}}
+<style>
+.device-table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.91rem}th,td{text-align:left;padding:.65em .5em;vertical-align:top;border-bottom:1px solid #e1e8e2}td small,.stages span{display:block}.stages{padding-left:1.5rem}.stages li{padding:.35em;color:#596a5e}.stages .seen{color:#164b34}article+article{border-top:1px solid #d8dfd8;padding-top:1em}select{display:block;font:inherit;padding:8px 12px;border:1px solid #9baa9f;background:white;border-radius:7px}.row label{margin-bottom:0}summary{cursor:pointer;font-weight:600}
+#github-connections,#connections,#runner-pools{overflow-wrap:anywhere}details{margin-top:.75em}select,textarea{max-width:100%}textarea{display:block;width:100%;font:inherit}#connections select{width:100%}[data-repo-choices]{max-height:18rem;overflow:auto}
+[data-github-key] [hidden],[data-github-setup] [hidden]{display:none}[data-github-key] select{width:100%}[data-key-status]:empty{display:none}
+.workflow-options{margin:1.2rem 0;padding:1rem;border:1px solid #d5dfd5;border-radius:9px}.workflow-options h3{margin:0}.workflow-options textarea{width:100%;font:14px/1.5 ui-monospace,monospace;white-space:pre;padding:.65rem;border:1px solid #9baa9f;border-radius:7px}.workflow-options summary{color:#185c42}
+</style>
+<h1>Team runner pool</h1>
+<p class="muted">{{if .Repo}}Selected repository · {{.Repo}}{{else}}Connect a trusted private GitHub repository to run jobs on your team's devices.{{end}}</p>
+{{if .Err}}<p class="error" role="alert">{{tr .Err}}</p>{{end}}{{if .Message}}<p class="notice" role="status">{{tr .Message}}</p>{{end}}
+{{if .Recent}}<p class="error">The last scheduling request failed. {{tr .Recent}} <a href="/#repo-setup">Check repository settings</a></p>{{end}}
+<nav aria-label="Manage Coordinator"><a href="#github-connections">GitHub Connections</a> · <a href="#connections">Repositories</a> · <a href="#runner-pools">Runner Pools</a>{{if .Repo}} · <a href="#invite-devices">Invite devices</a> · <a href="#smoke-test">Smoke test</a> · <a href="/workflows/connect">Connect your CI</a> · <a href="/jobs">Job history</a> · <a href="#repo-setup">Repository settings</a>{{end}}</nav>
+<section class="card" id="github-connections">
+  <h2>GitHub Connections</h2>
+  <p class="muted">Choose your trusted private repositories on GitHub. Then decide which ones to enable here.</p>
+  {{range .GitHubConnections}}
+  <article>
+    <h3>{{.Owner}} · {{if eq .AuthMode "app"}}{{.AppSlug}}{{else}}Personal access token{{end}}
+      <span class="pill">{{if .Draining}}Disconnecting{{else if .Paused}}Paused{{else if eq .Status "connected"}}Connected{{else if eq .Status "error"}}Check access{{else}}Unchecked{{end}}</span>
+    </h3>
+    <p>Repositories · {{.RepositoryCount}}{{range .Repositories}} · {{.}}{{end}}</p>
+    {{if .Error}}<p class="error">{{tr .Error}}</p>{{end}}
+    {{if not .Draining}}
+    <form method="post" action="/github-connection">
+      <input type="hidden" name="id" value="{{.ID}}">
+      <button class="secondary" name="action" value="verify">Verify access</button>
+      {{if eq .AuthMode "app"}}<a href="https://github.com/apps/{{.AppSlug}}/installations/new" target="_blank" rel="noreferrer">Review access on GitHub</a>{{end}}
+      {{if .Paused}}<button name="action" value="resume">Resume connection</button>{{else}}<button class="secondary" name="action" value="pause">Pause connection</button>{{end}}
+    </form>
+    {{end}}
+    {{if eq .AuthMode "app"}}
+    <details><summary>Manage private key · {{if eq .KeyStorage "keychain"}}macOS Keychain{{else}}Local file{{end}}</summary>
+      <p class="muted">The private key can access every installation of this App. Wait for running jobs to finish before replacing the key. Changes apply to this connection on this Coordinator. Other installations and keys on GitHub stay unchanged.</p>
+      {{if .Draining}}<p class="notice">If the previous key was revoked, replace it here after running jobs finish so cleanup can continue.</p>{{end}}
+      {{if and (not .Draining) $.KeychainAvailable (eq .KeyStorage "file")}}
+      <form method="post" action="/github-secure-key">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <button class="secondary">Move saved key to Keychain</button>
+      </form>
+      {{end}}
+      <form method="post" action="/github-replace-key" autocomplete="off" data-github-key>
+        <input type="hidden" name="id" value="{{.ID}}">
+        <label>New PEM key for {{.AppSlug}}<input type="file" accept=".pem" required></label>
+        {{template "key-status"}}
+        <button class="secondary" type="submit" disabled>Verify and replace key</button>
+      </form>
+    </details>
+    {{end}}
+    {{if not .Draining}}
+    <details><summary>Disconnect this GitHub connection…</summary>
+      <form method="post" action="/github-connection">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <p>This affects all repositories listed above. Active jobs finish first. Device pairings and permissions on GitHub stay in place.</p>
+        <label><input type="checkbox" required> Disconnect locally · {{.Owner}} {{.AppSlug}}</label>
+        <button class="secondary" name="action" value="disconnect">Confirm disconnect</button>
+      </form>
+    </details>
+    {{end}}
+  </article>
+  {{end}}
+  {{if .GitHubConnections}}<hr>{{end}}
+  {{$pending := and .GitHubSetup.Stage (ne .GitHubSetup.Stage "connected")}}
+  {{if eq .GitHubSetup.Stage "connected"}}
+  <p class="notice" role="status">Connected to {{.GitHubSetup.Owner}}. <a href="#repos-{{.GitHubSetup.ConnectionID}}">Choose repositories to enable</a>.</p>
+  {{end}}
+  <details {{if or (not .GitHubConnections) $pending .GitHubSetup.Error}}open{{end}}><summary>Create a private GitHub App</summary>
+    {{if .GitHubSetup.Error}}<p class="error" role="alert">{{tr .GitHubSetup.Error}}</p>{{end}}
+    <form method="post" action="/github-connect" target="_blank" data-github-setup data-stage="{{.GitHubSetup.Stage}}" data-connected="{{.GitHubSetup.ConnectionID}}">
+      {{if $pending}}
+      {{if .GitHubSetup.Repository}}
+      <input type="hidden" name="repository" value="{{.GitHubSetup.Repository}}">
+      <p>Finish setup for {{.GitHubSetup.Repository}}.</p>
+      {{else}}
+      <input type="hidden" name="account_type" value="{{.GitHubSetup.AccountType}}">
+      <input type="hidden" name="organization" value="{{.GitHubSetup.Organization}}">
+      <p>GitHub App owner · {{or .GitHubSetup.Owner .GitHubSetup.Organization "Personal account"}}</p>
+      {{end}}
+      {{if eq .GitHubSetup.Stage "creating"}}
+      <p role="status">Confirm creation on GitHub. Keep Coordinator running while you install the App.</p>
+      {{else if eq .GitHubSetup.Stage "exchanging"}}
+      <p role="status">Saving the key locally…</p>
+      {{else}}
+      <p role="status">On GitHub, choose <strong>Only select repositories</strong>, select your private repositories and confirm installation.</p>
+      <button>Continue installation</button>
+      {{end}}
+      {{if ne .GitHubSetup.Stage "exchanging"}}<button class="secondary" formaction="/github-cancel" formtarget="_self" formnovalidate>Cancel setup</button>{{end}}
+      {{if or (eq .GitHubSetup.Stage "installing") (eq .GitHubSetup.Stage "paused")}}<p><small>Canceling removes the key from this computer. The App stays on GitHub.</small></p>{{end}}
+      {{else}}
+      <label>Who owns the repositories?
+        <select name="account_type"><option value="personal">My personal account</option><option value="organization">An organization</option></select>
+      </label>
+      <label>Organization name (organizations only)
+        <input name="organization" placeholder="example" maxlength="39" pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)*" autocomplete="off" autocapitalize="none" spellcheck="false">
+        <small>For github.com/example, enter example.</small>
+      </label>
+      <p>On GitHub, create the App and choose <strong>Only select repositories</strong> to grant access. The private key stays on this computer.</p>
+      <p class="muted">Administration read and write registers runners. Actions read and write enables scheduling, tests and retries.</p>
+      <label><input type="checkbox" name="workflow_read" value="true"> Preview workflows and verify commits on other branches (Contents read)</label>
+      <label><input type="checkbox" name="variables_write" value="true"> Allow GitHub-hosted fallback later (Variables read and write)</label>
+      <small>The App can change Actions variables in authorized repositories. Fallback stays off until enabled in each repository’s settings.</small>
+      <button>Connect with GitHub</button>
+      {{end}}
+    </form>
+    <p class="muted">Return here after approval. <a href="/?refresh=github#github-connections" data-refresh-github>Refresh connection status</a></p>
+  </details>
+  <details><summary>Advanced · Existing GitHub App or personal access token (PAT)</summary>
+    <p><a href="{{if .Repo}}#pat-add{{else}}#repo-setup{{end}}">Connect with a personal access token</a></p>
+    <h3>Connect an existing GitHub App</h3>
+    <p>Use an App installed for at least one active private repository, with read and write access to Actions and Administration. Add Contents read access to preview workflows and verify commits on other branches. You can connect without a PAT or signing in to GitHub here.</p>
+    <p class="notice">This private key can access every installation of the App. Use a trusted Coordinator. Inspecting lists the installations without saving the key. Connecting saves the key for the chosen installation. You choose repositories separately.</p>
+    <form method="post" action="/github-import" autocomplete="off" data-github-key>
+      <label>App ID or Client ID<input name="identifier" required pattern="([1-9][0-9]{0,18}|[A-Za-z][A-Za-z0-9._\-]{1,99})" maxlength="100" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+      <label>GitHub App private key<input type="file" accept=".pem" required></label>
+      {{template "key-status"}}
+      <button class="secondary" type="button" data-inspect="/github-inspect" disabled>Check installations</button>
+      <label hidden>Installation
+        <select name="installation_id" required disabled data-select="Choose an installation" data-suspended="Suspended" data-unavailable="No active installation found. Check the App’s installation and access on GitHub."></select>
+      </label>
+      <button type="submit" disabled>Connect installation</button>
+    </form>
+    <p class="muted">New keys use macOS Keychain on Mac. Saving stops if Keychain is unavailable. Linux uses a local file with permissions set to 0600.</p>
+  </details>
+</section>
+<section class="card" id="connections">
+  <h2>Repositories</h2>
+  <p class="muted">New repositories start with no devices. Assign a <a href="#runner-pools">Runner Pool</a> to allow jobs. Switching the selected repository changes which queue, history and settings you see.</p>
+  {{range .Connections}}
+  <article>
+    <h3>{{.Repository}} {{if .Selected}}<span class="pill">Selected</span>{{end}}</h3>
+    <p>{{if eq .AuthMode "app"}}GitHub App · {{.AppSlug}}{{else}}Personal access token{{end}} · {{if .Draining}}Disconnecting after cleanup{{else if .Paused}}Paused{{else if eq .PoolID "none"}}No devices assigned{{else}}Enabled{{end}}{{if .GitHubPaused}} · <a href="#github-connections">GitHub connection paused</a>{{end}} · Active jobs {{.Active}}</p>
+    {{if .Draining}}
+    <form method="post" action="/connection"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary" name="action" value="pause">Cancel disconnect and keep paused</button></form>
+    {{else}}
+    <form method="post" action="/pool-assign" class="row">
+      <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="previous_pool_id" value="{{.PoolID}}">
+      {{$current := .PoolID}}
+      <label>Runner Pool<select name="pool_id">
+        <option value="none" {{if eq $current "none"}}selected{{end}}>No devices</option>
+        {{range $.Pools}}<option value="{{.ID}}" {{if eq .ID $current}}selected{{end}}>{{.Name}} ({{len .Devices}})</option>{{end}}
+        <option value="all" {{if eq $current "all"}}selected{{end}}>All devices, including future pairings</option>
+      </select></label>
+      <button>Apply pool</button>
+    </form>
+    <form method="post" action="/connection">
+      <input type="hidden" name="id" value="{{.ID}}">
+      {{if not .Selected}}<button name="action" value="switch">Switch to this repository</button>{{end}}
+      {{if .Paused}}<button name="action" value="resume">Resume</button>{{else}}<button class="secondary" name="action" value="pause">Pause new jobs</button>{{end}}
+    </form>
+    <details><summary>Disconnect repository…</summary>
+      <form method="post" action="/connection">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <p>Active jobs finish first. Disconnecting here keeps the GitHub authorization and device pairings in place.</p>
+        <label><input type="checkbox" required> Disconnect locally · {{.Repository}}</label>
+        <button class="secondary" name="action" value="disconnect">Confirm disconnect</button>
+      </form>
+    </details>
+    {{end}}
+  </article>
+  {{end}}
+  {{if .Connections}}<hr>{{end}}
+  {{range .GitHubConnections}}
+  {{if and (eq .AuthMode "app") (not .Draining) (not .Paused)}}
+  <details id="repos-{{.ID}}" {{if eq .ID $.GitHubSetup.ConnectionID}}open{{end}}><summary>Add repositories · {{.Owner}} / {{.AppSlug}}</summary>
+    <form method="post" action="/connection-add" data-app-repos>
+      <input type="hidden" name="auth_mode" value="app"><input type="hidden" name="id" value="{{.ID}}">
+      <button type="button" class="secondary" data-load-repos hidden>List authorized private repositories</button>
+      <p class="muted" role="status" data-loading="Checking GitHub…" data-empty="No additional authorized private repositories found. Review access in GitHub Connections." data-prompt="Select at least one private repository." data-failure="Could not list repositories. Verify this GitHub connection."></p>
+      <div data-repo-choices>
+        <label>Private repositories authorized for this App, one per line
+          <textarea name="repositories" rows="3" required spellcheck="false" autocomplete="off" placeholder="company/frontend&#10;company/backend"></textarea>
+        </label>
+      </div>
+      {{template "new-pool-choice" $.Pools}}
+      <button type="submit">Verify and connect repositories</button>
+    </form>
+  </details>
+  {{end}}
+  {{end}}
+  {{if .Repo}}
+  <details id="pat-add"><summary>Add a repository with a personal access token</summary>
+    <form method="post" action="/connection-add">
+      <input type="hidden" name="auth_mode" value="pat"><input type="hidden" name="id" value="{{.Repo}}">
+      <label>Private repository<input name="repository" required autocomplete="off" spellcheck="false" placeholder="company/builds"></label>
+      <label>Fine-grained token for this repository<input name="token" required type="password" autocomplete="off"></label>
+      {{template "new-pool-choice" .Pools}}
+      <button>Verify and connect repository</button>
+    </form>
+  </details>
+  {{else}}<p><a href="#repo-setup">Connect with a personal access token</a></p>{{end}}
+</section>
+<section class="card" id="runner-pools">
+  <h2>Runner Pools</h2>
+  <p class="muted">Choose which paired devices may accept new jobs, then assign this pool under <a href="#connections">Repositories</a>. A device may belong to multiple pools. Current jobs finish even if membership changes.</p>
+  {{range .Pools}}
+  {{$pool := .}}
+  <article>
+    <h3>{{.Name}} <span class="pill">Devices · {{len .Devices}}</span></h3>
+    {{$used := false}}
+    <p>Repositories{{range $.Connections}}{{if eq .PoolID $pool.ID}}{{$used = true}} · {{.Repository}}{{end}}{{end}}{{if not $used}} · None{{end}}</p>
+    <details><summary>Edit devices or name</summary>
+      <form method="post" action="/pool-save">
+        {{template "pool-version" .}}
+        <label>Pool name<input name="name" value="{{.Name}}" required maxlength="64"></label>
+        <input type="hidden" name="devices" value="">
+        {{range $.Devices}}<label><input type="checkbox" name="devices" value="{{.ID}}" {{if $pool.Contains .ID}}checked{{end}}> {{.Name}} · <small>{{.ID}}</small></label>{{end}}
+        <button>Save pool</button>
+      </form>
+    </details>
+    {{if not $used}}
+    <details><summary>Delete pool…</summary>
+      <form method="post" action="/pool-delete">
+        {{template "pool-version" .}}
+        <label><input type="checkbox" required> Delete this pool and keep its devices paired · {{.Name}}</label>
+        <button class="secondary">Confirm deletion</button>
+      </form>
+    </details>
+    {{end}}
+  </article>
+  {{end}}
+  {{if .Pools}}<hr>{{end}}
+  <details><summary>Create a Runner Pool</summary>
+    <form method="post" action="/pool-save">
+      <label>Pool name<input name="name" required maxlength="64" placeholder="Design Macs"></label>
+      <input type="hidden" name="devices" value="">
+      {{range .Devices}}<label><input type="checkbox" name="devices" value="{{.ID}}"> {{.Name}} · <small>{{.ID}}</small></label>
+      {{else}}<p>No paired devices yet. You can add devices later.</p>{{end}}
+      <button>Create pool</button>
+    </form>
+  </details>
+</section>
+{{if not .Repo}}
+{{template "repo-setup" .}}
+{{else}}
+{{$inviteFirst := or (not .Devices) .Issued .InviteArch}}
+{{if $inviteFirst}}{{template "invite-devices" .}}{{end}}
+<section class="card" id="smoke-test"><h2>Run a smoke test</h2>
+<p>First, <a href="/smoke/setup">check the smoke workflow</a>. If it is missing, the results link to a GitHub editor with the workflow filled in.</p>
+<form method="post" action="/smoke" class="row"><input type="hidden" name="connection_id" value="{{.Repo}}"><label>Test architecture<select name="arch"><option value="auto">Choose an available device automatically</option><option value="arm64">ARM64</option><option value="x64">x64</option></select></label><button type="submit">Run smoke test</button></form>
+</section>
+<p><a href="/jobs.csv" download>Export CSV</a> · <a id="refresh-now" href="/monitor">Refresh activity</a> <small> · Updates while this page is open</small></p><p id="monitor-message" role="status"></p>
+<div id="activity" data-repo="{{.Repo}}"><p>Loading queued jobs and device reports…</p></div><script defer src="/monitor.js"></script>
+{{if not $inviteFirst}}{{template "invite-devices" .}}{{end}}
+{{template "repo-setup" .}}
+<details class="card"><summary>Which label should I use in my workflow?</summary><p>For ordinary jobs, use <code>runs-on: sparemill</code>. {{if .DefaultArch}}This repository uses its saved {{.DefaultArch}} architecture.{{else}}When a device reports its architecture, Coordinator recommends and saves the repository default.{{end}} Use <code>sparemill-arm64</code> or <code>sparemill-x64</code> for jobs that need a specific architecture. A job requesting <code>sparemill-4cpu-8gib</code> gets 4 vCPUs and 8 GiB on the default architecture. Use <code>sparemill-arm64-4cpu-8gib</code> to also require ARM64. Labels without a size use the repository’s VM settings. Existing <code>local-ci-arm64</code> and <code>local-ci-x64</code> labels remain supported.</p></details>
+{{end}}
+<div class="row"><a href="/">Refresh status</a><a href="/updates">Software updates</a><form method="post" action="/quit"><button class="secondary">Quit Coordinator</button></form></div>
+{{end}}
+
+{{define "key-status"}}
+<small>Select a UTF-8 PEM file up to 32 KiB.</small>
+<p role="status" data-key-status data-busy="Verifying with GitHub…" data-invalid="Choose a valid UTF-8 PEM file up to 32 KiB." data-failed="Could not verify the key. Check the App, key and connection, then try again."></p>
+<noscript><p class="error">Use the local CLI or enable JavaScript to select a PEM file.</p></noscript>
+{{end}}
+
+{{define "pool-version"}}
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="previous_name" value="{{.Name}}">
+<input type="hidden" name="previous_devices" value="{{range $i,$id := .Devices}}{{if $i}},{{end}}{{$id}}{{end}}">
+{{end}}
+
+{{define "new-pool-choice"}}
+<label>Runner Pool<select name="pool_id">
+  <option value="none">No devices</option>
+  {{range .}}<option value="{{.ID}}">{{.Name}} ({{len .Devices}})</option>{{end}}
+  <option value="all">All devices, including future pairings</option>
+</select></label>
+{{end}}
+
+{{define "repo-setup"}}
+<details class="card" id="repo-setup" {{if or .SettingsError .App.Stage .App.Error .Hosted.Error}}open{{end}}><summary>{{if .Repo}}GitHub repository settings · {{.Repo}}{{else}}Connect a private repository with a personal access token{{end}}</summary>
+{{if not .Repo}}<p>After verification, choose a Runner Pool under Repositories. The default is No devices.</p>{{end}}
+<form method="post" action="/settings"><input type="hidden" name="connection_id" value="{{.Repo}}">
+<label>Repository address<input name="repository" value="{{.FormRepo}}" placeholder="https://github.com/company/builds or company/builds" data-pattern="{{.RepositoryPattern}}" required spellcheck="false" autocomplete="off" {{if .Repo}}readonly{{end}}></label>
+{{if .App.Error}}<p class="error" role="alert">{{tr .App.Error}}</p>{{end}}
+{{if .HasApp}}
+<p class="notice">Connected with {{if eq .AuthMode "app"}}GitHub App{{else}}a personal access token{{end}}</p>
+<label>Authentication <select name="auth_mode"><option value="app" {{if eq .AuthMode "app"}}selected{{end}}>GitHub App</option><option value="pat" {{if eq .AuthMode "pat"}}selected{{end}}>Personal access token (PAT)</option></select></label>
+{{else if or .Repo .App.Stage}}
+<p>Create a GitHub App for this repository to switch from a token. To set up another App independently, use <a href="#github-connections">GitHub Connections</a>.</p>
+<p class="muted">Administration read and write registers runners. Actions read and write enables scheduling, tests and retries.</p>
+{{if not .App.Stage}}<label><input type="checkbox" name="preview"> Preview workflows and verify commits on other branches (Contents read)</label>{{end}}
+<button formaction="/github-app/new" formtarget="_blank" formnovalidate>{{if or (eq .App.Stage "paused") (eq .App.Stage "installing")}}Continue installation{{else}}Connect with GitHub App{{end}}</button>
+{{if .App.Stage}}<button class="secondary" formaction="/github-app/cancel" formnovalidate>Stop waiting</button> <a href="/#repo-setup">Refresh connection</a>{{end}}
+{{end}}
+
+<label><input type="checkbox" name="trustedBranches" {{if .TrustedBranches}}checked{{end}} aria-describedby="branch-policy-hint branch-policy-risk"> Include trusted branches and pull requests from this repository</label>
+<input type="hidden" name="trustedBranches" value="off">
+<p class="muted" id="branch-policy-hint">When off, only pushes and manual runs on the default branch can request VMs. When on, people with write access can also run PRs from this repository into its default branch without extra permissions. Pushes and manual runs on other branches require Contents read access to verify the latest commit.</p>
+<p class="notice" id="branch-policy-risk">Code can run on paired devices before review. Enable this only if you trust everyone who can push. Keep SpareMill labels out of fork and <code>pull_request_target</code> jobs.</p>
+<label><input type="checkbox" name="autoRetryRunnerLoss" {{if .AutoRetryRunnerLoss}}checked{{end}} aria-describedby="retry-hint"> Retry once on another device if a Runner goes offline</label>
+<input type="hidden" name="autoRetryRunnerLoss" value="off">
+<p class="muted" id="retry-hint">Enable this for jobs that can safely repeat from the beginning. If a device disconnects during the first attempt, Coordinator waits for the run to finish and a compatible device to become available before requesting a rerun. Code failures, test failures and interruptions with an unknown cause keep their original outcome. GitHub may also rerun dependent jobs. The token needs Actions read and write access.</p>
+<section class="workflow-options" aria-labelledby="hosted-heading">
+  <h3 id="hosted-heading">GitHub-hosted fallback</h3>
+  <label><input type="checkbox" name="hostedFallback" {{if .HostedFallback}}checked{{end}} aria-describedby="hosted-hint hosted-cost"> Allow new jobs to use GitHub-hosted Linux when local capacity is unavailable</label>
+  <input type="hidden" name="hostedFallback" value="off">
+  <p id="hosted-hint">Keep <code>runs-on: sparemill</code> for local jobs. To opt in, grant your GitHub App or token <strong>Variables read and write</strong> for this repository. Choose a default architecture and defaults up to 2 vCPUs and 8192 MiB. Enable fallback, verify and save, then replace the <code>runs-on</code> line in each eligible job.</p>
+  <p id="hosted-cost" class="notice">GitHub may charge for hosted minutes. GitHub uses the last published value of <code>SPAREMILL_HOSTED</code> while Coordinator is offline. Already queued or running jobs keep their runner selection.</p>
+  {{if .Hosted.Error}}<p class="error" role="alert">{{tr .Hosted.Error}}</p>{{end}}
+  {{if .Hosted.Enabled}}
+  <p role="status">Last published route · <strong>{{if eq .Hosted.Target "local"}}Local devices{{else if eq .Hosted.Target "arm64"}}GitHub · Ubuntu 24.04 ARM64{{else if eq .Hosted.Target "x64"}}GitHub · Ubuntu 24.04 x64{{else}}Awaiting sync{{end}}</strong>
+    {{if not .Hosted.CheckedAt.IsZero}}<small> · Last check {{.Hosted.CheckedAt.Local.Format "01-02 15:04:05"}}</small>{{end}}</p>
+  {{end}}
+  <details {{if .Hosted.Enabled}}open{{end}}><summary>Workflow line for automatic routing</summary>
+    <p>Standard hosted runners for private repositories have 2 vCPUs and 8 GB RAM. Check the job fits. Jobs with pinned resources or architecture stay local. An available device can become busy after the check.</p>
+    <textarea id="hosted-yaml" readonly rows="2" aria-label="Automatic routing YAML" spellcheck="false">{{.Hosted.RunsOn}}</textarea>
+    {{template "copy-yaml" "hosted-yaml"}}
+    <p class="muted">To return to local-only execution, restore <code>runs-on: sparemill</code>. Disable fallback and save before revoking Variables access.</p>
+  </details>
+</section>
+<section class="workflow-options" aria-labelledby="cache-heading">
+  <h3 id="cache-heading">Dependency and Docker caches</h3>
+  <label><input type="checkbox" name="docker" {{if .Docker}}checked{{end}} aria-describedby="docker-hint"> Prepare rootless Docker and Buildx in new local VMs</label>
+  <input type="hidden" name="docker" value="off">
+  <p class="muted" id="docker-hint">Update your Runners first. This affects every new VM for this repository and adds setup time. Only Docker builds need this option.</p>
+  <details><summary>Copy cache steps for your workflow</summary>
+    <p>Use the matching steps after checkout, replacing the existing dependency installation or image build. Adjust versions and lockfile paths. For pnpm, set <code>packageManager</code> in <code>package.json</code>. For Docker, enable the option above and save first.</p>
+    <p class="notice">GitHub Actions stores the cache and storage limits apply. These examples save on pushes to the default branch. Pull requests can read cached data. Keep credentials, secrets and sensitive files out of cached dependencies and image layers.</p>
+    {{range .CacheRecipes}}
+    <details><summary>{{.Title}}</summary>
+      <textarea id="cache-{{.ID}}" readonly rows="10" aria-label="{{.Title}} cache YAML" spellcheck="false">{{.YAML}}</textarea>
+      {{template "copy-yaml" (printf "cache-%s" .ID)}}
+    </details>
+    {{end}}
+  </details>
+</section>
+<details><summary>Personal access token (PAT)</summary>
+<p id="token-hint" class="muted">Enter the repository to see GitHub links with the permissions filled in.</p>
+<div id="token-links" hidden>
+  <label><input type="checkbox" id="token-workflow-read"> Include Contents read access to preview workflows and verify commits on other branches</label>
+  <p><a id="token-with-smoke" data-actions="write" target="_blank" rel="noreferrer">Create a token for jobs and smoke tests</a> (Actions read and write)<span id="token-daily-option"><br>
+     <a id="token-daily" data-actions="read" target="_blank" rel="noreferrer">Create a token for accepting jobs</a> (Actions read-only)</span></p>
+  <p>On GitHub, check the <strong>Resource owner</strong>. Under <strong>Repository access → Only select repositories</strong>, choose <strong id="token-repository"></strong> only. The link selects Administration read and write access to register temporary runners.</p>
+  <p>Check the expiration date, select <strong>Generate token</strong>, then copy the token into the field below. If GitHub shows Pending, ask an organization administrator to approve it.</p>
+</div>
+<noscript><p>On GitHub, <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">create a fine-grained token</a>. Choose the repository owner and select the repository under Only select repositories. Give the token Administration read and write access and Actions read access. To run smoke tests or retry interrupted jobs, choose Actions read and write.</p></noscript>
+
+<label>GitHub token<input type="password" name="token" autocomplete="off" {{if .Repo}}placeholder="Leave blank to keep your current token"{{else}}placeholder="Paste the token from GitHub"{{end}}></label>
+</details>
+<details><summary>Default architecture for jobs · {{if .DefaultArch}}{{.DefaultArch}}{{else}}Automatic recommendation{{end}}</summary>
+<p>Coordinator recommends and saves a repository default based on connected devices. Jobs using <code>runs-on: sparemill</code> wait for that architecture. {{if .RecommendedArch}}Current device recommendation: {{.RecommendedArch}}.{{end}}</p>
+<label>Repository default architecture<select name="defaultArch">{{if not .DefaultArch}}<option value="">Recommend and save from connected devices</option>{{end}}<option value="arm64" {{if eq .DefaultArch "arm64"}}selected{{end}}>ARM64</option><option value="x64" {{if eq .DefaultArch "x64"}}selected{{end}}>x64</option></select></label>
+</details>
+<details><summary>Default resources per job · {{.CPUs}} vCPU / {{.Memory}} MiB</summary>
+<div class="row"><label>vCPUs per job<input name="cpus" type="number" min="1" max="256" value="{{.CPUs}}" required></label>
+<label>Memory per job (MiB)<input name="memory" type="number" min="1024" max="1048576" value="{{.Memory}}" required></label></div>
+</details>
+<button>Verify and save</button></form>
+<script defer src="/coordinator-repository.js"></script>
+</details>
+{{end}}
+
+{{define "copy-yaml"}}
+<button type="button" class="secondary" data-copy-yaml="{{.}}" hidden>Copy YAML</button>
+<small role="status" data-success="Copied" data-manual="Select the text and copy it manually."></small>
+{{end}}
+
+{{define "invite-devices"}}
+<section class="card" id="invite-devices"><h2>Invite employee devices</h2>
+{{if .InviteArch}}<p class="notice">The queue needs a {{.InviteArch}} device. Send a private invitation to someone with {{if eq .InviteArch "x64"}}an Intel or AMD computer{{else}}an Apple silicon or other ARM64 computer{{end}}.</p>{{end}}
+<form method="post" action="/invite"><input type="hidden" name="invite_arch" value="{{.InviteArch}}"><input type="hidden" name="view" value="current">
+<label>Coordinator HTTPS address<input name="address" type="url" value="{{.Address}}" id="device-address" placeholder="https://ci.example.com" required></label>
+<p class="muted">On a company network or VPN, forward HTTPS to 127.0.0.1:8787 on this computer. We check the address before creating invitations.</p>
+<button type="button" class="secondary" id="check-address" {{if not .Repo}}disabled{{end}}>Check address</button>
+<span id="address-status" role="status" data-progress="Checking…" data-ok="This address reaches this Coordinator. Employees still need network access." data-found="Address filled in. Select Check address to verify it." data-empty="No matching mapping found. Set up Serve here or enter a company HTTPS address." data-retry="Serve is configured. If the certificate is new, wait a moment and check the address again." data-error="Request failed. Refresh and retry."></span>
+<details><summary>Use installed Tailscale (optional)</summary>
+<button type="button" class="secondary" id="detect-address" {{if not .Repo}}disabled{{end}}>Detect Tailscale address</button>
+<button type="button" class="secondary" id="setup-serve" {{if not .Repo}}disabled{{end}} data-confirm="Allow devices permitted by your tailnet to reach the device API over HTTPS? This route stays on after you quit. Certificate logs may show this computer’s DNS name. Existing routes are preserved.">Set up Serve…</button>
+<p id="serve-approval" hidden>Ask a Tailscale administrator to enable MagicDNS and HTTPS, then retry setup. <a href="https://login.tailscale.com/admin/dns" target="_blank" rel="noopener noreferrer">Open Tailscale DNS settings</a></p></details>
+<details><summary>Invite multiple people</summary><label>Number of invitations<input name="count" type="number" min="1" max="50" placeholder="1"></label><label>Names or notes, one per line<textarea name="recipients" rows="3" maxlength="4500" placeholder="Alex&#10;Sam"></textarea></label><p class="muted">Enter a number to generate separate invitations, or enter names and leave the number blank.</p></details>
+<button name="mode" value="team" {{if not .Repo}}disabled{{end}}>Create employee invitation</button>
+<details><summary>Test on this computer or generate a pairing code</summary>
+<p>Use the loopback address to test on this computer. Generating only a code skips the check. Give the employee the address separately.</p>
+<button class="secondary" name="mode" value="local" formnovalidate {{if not .Repo}}disabled{{end}}>Create invitation for this computer</button>
+<button class="secondary" name="mode" value="code" formnovalidate {{if not .Repo}}disabled{{end}}>Generate pairing code only</button></details>
+<p class="muted">Each invitation works once and expires after 10 minutes.</p></form>
+{{if gt (len .Issued) 1}}<p>Send each person their own invitation line.</p>
+{{range .Issued}}<div data-invitation-result="{{.ID}}"><label>{{if .Recipient}}{{.DisplayName}}{{else}}{{tr .DisplayName}}{{end}}<input id="invitation-{{.ID}}" readonly value="{{.Text}}" autocomplete="off" spellcheck="false"></label>
+<button type="button" class="secondary" data-copy-invite="{{.ID}}" id="copy-{{.ID}}">Copy for {{if .Recipient}}{{.DisplayName}}{{else}}{{tr .DisplayName}}{{end}}</button> <span id="result-{{.ID}}" role="status"></span></div>{{end}}
+{{else if .Invitation}}<div data-invitation-result="{{(index .Issued 0).ID}}"><label>{{if .LocalInvitation}}Invitation for this computer{{else if (index .Issued 0).Recipient}}Invitation for {{(index .Issued 0).Recipient}}{{else}}Employee invitation{{end}}<input id="pairing-invitation" readonly value="{{.Invitation}}" autocomplete="off" spellcheck="false"></label>
+<button type="button" class="secondary" id="copy-invitation">Copy invitation</button> <span id="copy-result" role="status"></span>
+<p>{{if .LocalInvitation}}Open Runner on this computer{{else}}Privately send the entire invitation line to one employee. Ask them to connect to the company network and open Runner{{end}}, then paste the invitation and choose “Pair and start sharing” or “Pair only”.</p></div>
+{{else if .Invite}}<div data-invitation-result="{{(index .Issued 0).ID}}"><p class="notice">Pairing code <code>{{.Invite}}</code></p><p>Privately give the employee the device API address and pairing code together.</p></div>{{end}}
+{{if .Invitations}}<details open><summary>Invitations</summary><div class="device-table"><table><thead><tr><th>Recipient or note</th><th>Status</th><th>Actions</th></tr></thead><tbody id="invite-rows">
+{{template "invite-rows" .Invitations}}</tbody></table></div><a href="/#invite-devices">Refresh invitations</a></details>{{end}}
+<script defer src="/coordinator-invite.js"></script>
+</section>
+{{end}}
+
+{{define "invite-rows"}}{{range .}}<tr data-invite-id="{{.ID}}" data-state="{{.Status}}"><td>{{if .Recipient}}{{.DisplayName}}{{else}}{{tr .DisplayName}}{{end}}{{if .Arch}}<small>{{.Arch}}</small>{{end}}</td><td>{{tr .StateText}}{{if .DeviceName}} · {{.DeviceName}}{{end}}{{if eq .Status "pending"}}<small>Valid until {{.ExpiresAt.Local.Format "15:04"}}</small>{{end}}</td>
+<td>{{if ne .Status "used"}}{{if .CanCopy}}<a href="/invite/current?batch={{.ID}}#invite-devices">View invitation</a>{{end}}
+<form method="post" action="/invite/reissue" style="display:inline"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary">Reissue</button></form>{{if eq .Status "pending"}}
+<form method="post" action="/invite/revoke" style="display:inline"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary">Revoke</button></form>{{end}}{{end}}</td></tr>{{end}}
+{{end}}

@@ -1,0 +1,155 @@
+package deviceapi
+
+import (
+	"errors"
+	"slices"
+	"time"
+
+	"github.com/rx1223/sparemill/internal/protocol"
+	"github.com/rx1223/sparemill/internal/store"
+)
+
+const presenceTTL = 45 * time.Second
+const maxHistory = 1024
+
+type DeviceSnapshot struct {
+	ID, Name, State, Arch string
+	CPUs, MemoryMiB       int
+	CapacityKnown         bool
+	Docker                bool
+	MaxRunners            int
+	LastSeen              time.Time
+}
+
+type LeaseEvidence struct {
+	Repository                                                        string `json:",omitempty"`
+	LeaseID, DeviceID, DeviceName, Arch                               string
+	CPUs, MemoryMiB                                                   int `json:",omitempty"`
+	RunnerID                                                          int64
+	ClaimedAt, AcceptedAt, VMCreatedAt, RunnerStartingAt, VMDeletedAt time.Time
+	RunnerInterruptedAt                                               time.Time
+}
+
+func (r *Registry) Snapshots(now time.Time) []DeviceSnapshot {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	results := make([]DeviceSnapshot, 0, len(r.devices))
+	for _, d := range r.devices {
+		view := r.observations[d.ID]
+		view.ID, view.Name = d.ID, d.Name
+		if view.LastSeen.IsZero() || now.Sub(view.LastSeen) >= presenceTTL {
+			view.State, view.CapacityKnown = "unknown", false
+		}
+		results = append(results, view)
+	}
+	return results
+}
+
+func (r *Registry) Evidence(leaseID string) (LeaseEvidence, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.history) - 1; i >= 0; i-- {
+		if r.history[i].LeaseID == leaseID {
+			return r.history[i], true
+		}
+	}
+	return LeaseEvidence{}, false
+}
+
+func validOffer(o protocol.Offer) bool {
+	return o.MaxRunners >= 0 && o.MaxRunners <= protocol.MaxSlots && o.CPUs >= 0 && o.MemoryMiB >= 0 && (o.Arch == "arm64" || o.Arch == "x64")
+}
+
+func validHeartbeat(h protocol.Heartbeat) bool {
+	if !validOffer(h.Offer) {
+		return false
+	}
+	switch h.State {
+	case "available", "paused", "draining", "busy", "recovering", "error":
+		return true
+	}
+	return protocol.AdmissionBlocked(h.State)
+}
+
+func (r *Registry) observe(device string, h protocol.Heartbeat) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.observations[device] = DeviceSnapshot{Docker: h.Docker, MaxRunners: max(1, h.MaxRunners), State: h.State, Arch: h.Arch, CPUs: h.CPUs, MemoryMiB: h.MemoryMiB, CapacityKnown: h.CapacityKnown, LastSeen: time.Now().UTC()}
+}
+
+// A v0.1 worker has no explicit heartbeat. Its successful renewal is still
+// evidence it received this credential and is online, holding the single slot.
+func (r *Registry) renewed(device, leaseID string) {
+	_ = r.progress(device, protocol.Progress{LeaseID: leaseID, Stage: protocol.Accepted})
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current := r.observations[device]
+	if current.State == "busy" || current.LastSeen.IsZero() || time.Since(current.LastSeen) >= presenceTTL {
+		current.State = "busy"
+		current.CapacityKnown = false
+		current.LastSeen = time.Now().UTC()
+		r.observations[device] = current
+	}
+}
+
+func (r *Registry) registerClaim(device string, l *protocol.Lease, arch string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, d := range r.devices {
+		if d.ID != device {
+			continue
+		}
+		// Keep the most recent claims on disk, independently of the scheduler's TTL.
+		begin := max(0, len(r.history)+1-maxHistory)
+		next := append(slices.Clone(r.history[begin:]), LeaseEvidence{
+			Repository: l.Repository, LeaseID: l.ID, DeviceID: device, DeviceName: d.Name, RunnerID: l.RunnerID, Arch: arch,
+			CPUs: l.CPUs, MemoryMiB: l.MemoryMiB, ClaimedAt: time.Now().UTC(),
+		})
+		if err := store.Save(r.evidencePath, next); err != nil {
+			return err
+		}
+		r.history = next
+		return nil
+	}
+	return errors.New("device was revoked")
+}
+
+var errUnknownLease = errors.New("no matching lease for this device")
+
+func (r *Registry) progress(device string, p protocol.Progress) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for i := len(r.history) - 1; i >= 0; i-- {
+		e := r.history[i]
+		if e.LeaseID != p.LeaseID || e.DeviceID != device {
+			continue
+		}
+		var stage *time.Time
+		switch p.Stage {
+		case protocol.Accepted:
+			stage = &e.AcceptedAt
+		case protocol.VMCreated:
+			stage = &e.VMCreatedAt
+		case protocol.RunnerStarting:
+			stage = &e.RunnerStartingAt
+		case protocol.RunnerInterrupted:
+			stage = &e.RunnerInterruptedAt
+		case protocol.VMDeleted:
+			stage = &e.VMDeletedAt
+		default:
+			return errors.New("invalid stage")
+		}
+		if !stage.IsZero() {
+			return nil
+		}
+		*stage = time.Now().UTC()
+		prev := r.history[i]
+		r.history[i] = e
+		if err := store.Save(r.evidencePath, r.history); err != nil {
+			r.history[i] = prev
+			return err
+		}
+		return nil
+	}
+	return errUnknownLease
+}

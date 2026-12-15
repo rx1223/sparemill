@@ -1,0 +1,62 @@
+{{define "content"}}
+<style>
+.job-table{width:100%;border-collapse:collapse;font-size:.94rem}.job-table th,.job-table td{text-align:left;padding:.65rem;vertical-align:top;border-bottom:1px solid #d5dbe4}.job-table th{white-space:nowrap}.job-table th:first-child{min-width:11rem}
+.job-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:1rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.job-metrics strong{display:block;font-size:1.4rem;color:#185c42}.job-metrics small{display:block}.job-details summary{cursor:pointer;color:#185c42;font-weight:600}.job-details p{margin:.75em 0 0}.job-estimate{min-width:9rem}
+</style>
+<h1>Job history</h1>
+<p><a href="/">Back to Coordinator</a> · <a href="/jobs">Refresh</a> · <a href="/jobs.csv" download>Export CSV</a></p>
+{{if .Warning}}<p class="error" role="alert">{{tr .Warning}}</p>{{end}}
+{{with .Savings}}
+<section class="card" aria-labelledby="local-compute">
+  <h2 id="local-compute">Estimated GitHub-hosted value · Last {{.WindowDays}} days</h2>
+  <div class="job-metrics">
+    <div>Standard Linux equivalent<strong>USD {{printf "%.3f" .EstimatedUSD}}</strong></div>
+    <div>Rounded minutes<strong>{{.Minutes}}</strong></div>
+    <div>Local jobs counted<strong>{{.Jobs}}</strong></div>
+  </div>
+  <p class="muted">This repository’s local runtimes at GitHub list prices. Actual savings depend on included usage, hardware costs and differences in runner speed.</p>
+  {{if .Excluded}}<p>Excluded {{.Excluded}} completed {{if eq .Excluded 1}}job{{else}}jobs{{end}} with missing or invalid timing, result or architecture.</p>{{end}}
+  {{if .HistoryAtLimit}}<p class="notice">History has reached {{.HistoryLimit}} verified jobs. Older records from this period may be missing.</p>{{end}}
+  <details class="job-details">
+    <summary>How the estimate works</summary>
+    <p>x64 · {{.X64Minutes}} min × USD {{printf "%.3f" .X64USDPerMinute}}/min<br>arm64 · {{.ARM64Minutes}} min × USD {{printf "%.3f" .ARM64USDPerMinute}}/min</p>
+    <p>Each completed local job rounds up to a whole minute, including failures and retries. Only retained jobs matched to a device count. Hosted jobs, queue time and VM setup are excluded. <a href="https://docs.github.com/en/billing/reference/actions-runner-pricing" target="_blank" rel="noreferrer">Standard two-core Linux prices</a></p>
+  </details>
+</section>
+{{end}}
+{{if .Jobs}}
+{{with .Insights}}
+<section class="card" aria-labelledby="slowest">
+  <h2 id="slowest">Longest median times · Last {{$.Savings.WindowDays}} days</h2>
+  {{if or .LongestWait .LongestSetup .LongestRun}}
+  <div class="job-metrics">
+    <div>Created to start{{template "timing" .LongestWait}}</div>
+    <div>VM preparation{{template "timing" .LongestSetup}}</div>
+    <div>Execution{{template "timing" .LongestRun}}</div>
+  </div>
+  {{end}}
+  <p class="muted">Medians and time estimates need {{.MinimumSamples}} successful local jobs with matching workflow and job names and architecture. Stages may overlap.</p>
+  {{if .PassedOnRetry}}<p>Passed immediately after a failed attempt in the same workflow run · {{.PassedOnRetry}}</p>{{end}}
+</section>
+{{end}}
+{{end}}
+<p>Shows the latest 1,024 GitHub jobs matched to an actual Runner. {{if .LastSync}}Last synced {{.LastSync.Local.Format "2006-01-02 15:04:05"}}. {{end}}{{if .Unmatched}}The logs contain {{.Unmatched}} device leases awaiting a job match. Coordinator checks known job IDs and workflows created near recent device receipts. {{end}}{{if .Conflicts}}Coordinator excluded {{.Conflicts}} records with conflicting runner identities.{{end}}</p>
+{{if .Jobs}}
+<div style="overflow-x:auto"><table class="job-table"><thead><tr><th scope="col">GitHub job</th><th scope="col">Device</th><th scope="col">Created to start</th><th scope="col">VM preparation</th><th scope="col">Execution</th><th scope="col">Result</th><th scope="col">VM cleanup</th></tr></thead>
+<tbody>{{range .Jobs}}<tr>
+<td><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Name}} #{{.JobID}}</a><br><small>{{.Workflow}}{{if .Attempt}} · Attempt {{.Attempt}}{{end}}</small></td>
+<td>{{.Device}} · {{.Arch}}{{if and .CPUs .MemoryMiB}}<br><small>{{.CPUs}} vCPU · {{.MemoryMiB}} MiB</small>{{end}}</td>
+<td>{{if .QueueSeconds}}{{.QueueSeconds}} s{{else}}—{{end}}</td>
+<td>{{if .PrepSeconds}}{{.PrepSeconds}} s{{else}}—{{end}}</td>
+<td>{{if .RunSeconds}}{{.RunSeconds}} s{{else if eq .Status "in_progress"}}<div class="job-estimate">
+  {{if .PastMedian}}Reached typical runtime{{else if .EstimatedRemainingSeconds}}About {{.EstimatedRemainingSeconds}} s left{{else}}No estimate yet{{end}}
+  {{if .EstimateSamples}}<br><small>{{.EstimateSamples}} matching {{if eq .EstimateSamples 1}}run{{else}}runs{{end}}</small>{{end}}
+</div>{{else}}—{{end}}</td>
+<td>{{if .Conclusion}}{{.Conclusion}}{{else}}{{.Status}}{{end}}{{if .RetryDetail}}<br><small>Runner loss retry · {{tr .RetryDetail}}</small>{{end}}</td>
+<td>{{if .DeletedAt}}Confirmed · {{.DeletedAt.Local.Format "01-02 15:04:05"}}{{else}}Awaiting receipt{{end}}</td>
+</tr>{{end}}</tbody></table></div>
+<p class="muted">Created to start uses GitHub timestamps and can include dependency or approval waits. VM preparation runs from device acceptance to runner startup. Execution runs from the GitHub job start to completion. Refresh to update remaining times. A dash indicates a missing timestamp.</p>
+{{else}}<p>No jobs have been matched to an executing device yet.</p>{{end}}
+{{end}}
+{{define "timing"}}{{with .}}<strong>{{.MedianSeconds}} s</strong>{{.Workflow}} / {{.Name}}<small>{{.Arch}} · {{.Samples}} jobs</small>{{else}}<strong>—</strong><small>Insufficient history</small>{{end}}{{end}}

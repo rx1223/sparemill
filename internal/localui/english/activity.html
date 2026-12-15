@@ -1,0 +1,31 @@
+{{define "content"}}<p><a href="/">Back to Coordinator</a></p>{{template "activity" .}}{{end}}
+{{define "activity"}}
+{{if .Smoke}}<section class="card" id="smoke-result" aria-label="Latest smoke test"><h2>Latest smoke test</h2>
+<p><strong class="pill">{{tr .Smoke.Label}}</strong> · {{.Smoke.Pool}} · {{.Smoke.Branch}}</p>
+{{if .Smoke.Summary}}<p>{{tr .Smoke.Summary}}</p>{{end}}
+{{if .Smoke.RunURL}}<a href="{{.Smoke.RunURL}}" target="_blank" rel="noreferrer">GitHub run #{{.Smoke.RunID}}</a>{{end}}
+{{if .Smoke.JobURL}} · <a href="{{.Smoke.JobURL}}" target="_blank" rel="noreferrer">Job #{{.Smoke.JobID}}</a>{{end}}
+{{if and (eq .Smoke.Status "failed") .Smoke.JobID}}<p>This timeline shows the first attempt. See <a href="/jobs">Job history</a> for the device and VM cleanup on a rerun.</p>{{end}}
+{{if eq .Smoke.Status "passed"}}<p><a href="/workflows/connect">Connect your first CI job</a>. Choose a workflow and job to preview its new label. Ordinary jobs can use <code>runs-on: sparemill</code>. After merging to the default branch, check <a href="/jobs">Job history</a> for the device that ran it. {{if .Repo}}<a href="https://github.com/{{.Repo}}/actions" target="_blank" rel="noreferrer">Open GitHub Actions</a>{{end}}</p>{{end}}
+<ol class="stages">{{range .Smoke.Stages}}<li class="{{if .Seen}}seen{{end}}"><strong>{{tr .Name}}</strong><span>{{if and .Seen (eq .Name "设备接单")}}{{.Detail}}{{else}}{{tr .Detail}}{{end}}</span></li>{{end}}</ol>
+{{if .Smoke.Steps}}<details id="github-steps"><summary>GitHub test steps</summary><ul>{{range .Smoke.Steps}}<li>{{.Name}} · {{if .Conclusion}}{{.Conclusion}}{{else}}{{.Status}}{{end}}</li>{{end}}</ul></details>{{end}}
+</section>{{end}}
+{{if .SmokeError}}<p class="error">Could not refresh the smoke test. {{tr .SmokeError}} <a href="/#smoke-test">Check smoke test settings</a></p>{{end}}
+<section class="card">
+<h2>Queued jobs{{if .Jobs}} · {{len .Jobs}}{{end}}</h2>
+{{if .Observed}}<p class="muted">GitHub queue sampled at {{.Observed}}{{if .Branch}} · Default branch {{.Branch}}{{end}}.</p>{{end}}
+{{if .QueueError}}<p class="error">Could not read the queue. {{tr .QueueError}}{{if .Observed}} Showing the last successful sample.{{end}} <a href="/#repo-setup">Check the repository and token settings</a></p>{{end}}
+{{if .PolicyWarning}}<p class="notice">{{tr .PolicyWarning}}</p>{{end}}
+{{if .Truncated}}<p class="notice">The query reached its limit. Only the jobs read so far are shown.</p>{{end}}
+{{range .Jobs}}<article><h3><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Name}}</a></h3>
+<p class="muted">{{.Workflow}}{{if .Branch}} · {{.Branch}}{{end}}{{if .Event}} · {{.Event}}{{end}} · job #{{.ID}} · Created {{.Created}}<br><code>{{.Labels}}</code>{{if .CPUs}} · {{if .Arch}}{{.Arch}} · {{end}}{{.CPUs}} vCPU · {{.MemoryMiB}} MiB{{end}}</p>
+<p>{{tr .Reason}}</p>{{if .ActionURL}}<a href="{{.ActionURL}}">{{tr .ActionLabel}}</a>{{end}}</article>{{else}}{{if not .QueueError}}<p>No jobs in the current sample are waiting for this pool.</p>{{end}}{{end}}
+<small>This list shows jobs using the pool’s labels. The <a href="/#repo-setup">repository’s branch policy</a> controls which jobs can request a new VM. GitHub assigns the job once the runner is online.</small>
+</section>
+<section class="card" id="devices"><h2>Paired devices{{if .Devices}} · {{len .Devices}}{{end}}</h2>
+{{if .DeviceArch}}<p>Showing {{.DeviceArch}} devices · <a href="/monitor#devices">Show all devices</a></p>{{end}}
+{{if .Active}}<p>{{.Active}} active device leases.</p>{{end}}
+{{if .Devices}}<div class="device-table"><table><thead><tr><th>Device</th><th>Sharing status</th><th>Available capacity</th><th>Last report</th><th>Access</th></tr></thead><tbody>
+{{range .Devices}}<tr><td>{{.Name}}<small>{{.Arch}}</small></td><td>{{tr .Status}}</td><td>{{tr .Capacity}}</td><td>{{tr .LastSeen}}</td><td>{{if .ID}}<details id="device-{{.ID}}"><summary>Manage</summary><p>After you revoke access, {{.Name}} will need a new invitation to join again. This may interrupt the current job.</p><form method="post" action="/revoke"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary" id="revoke-{{.ID}}">Confirm revocation</button></form></details>{{end}}</td></tr>{{end}}</tbody></table></div>{{else if .DeviceArch}}<p>No {{.DeviceArch}} devices have reported. <a href="/?invite_arch={{.DeviceArch}}#invite-devices">Invite a {{.DeviceArch}} device</a></p>{{else}}<p><a href="/#invite-devices">Invite your first device</a>. Its name and sharing status appear after the employee accepts the invitation in Runner.</p>{{end}}
+</section>
+{{end}}

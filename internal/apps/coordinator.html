@@ -1,0 +1,394 @@
+{{define "content"}}
+<style>
+.device-table{overflow-x:auto}table{border-collapse:collapse;width:100%;font-size:.91rem}th,td{text-align:left;padding:.65em .5em;vertical-align:top;border-bottom:1px solid #e1e8e2}td small,.stages span{display:block}.stages{padding-left:1.5rem}.stages li{padding:.35em;color:#596a5e}.stages .seen{color:#164b34}article+article{border-top:1px solid #d8dfd8;padding-top:1em}select{display:block;font:inherit;padding:8px 12px;border:1px solid #9baa9f;background:white;border-radius:7px}.row label{margin-bottom:0}summary{cursor:pointer;font-weight:600}
+#github-connections,#connections,#runner-pools{overflow-wrap:anywhere}details{margin-top:.75em}select,textarea{max-width:100%}textarea{display:block;width:100%;font:inherit}#connections select{width:100%}[data-repo-choices]{max-height:18rem;overflow:auto}
+[data-github-key] [hidden],[data-github-setup] [hidden]{display:none}[data-github-key] select{width:100%}[data-key-status]:empty{display:none}
+.workflow-options{margin:1.2rem 0;padding:1rem;border:1px solid #d5dfd5;border-radius:9px}.workflow-options h3{margin:0}.workflow-options textarea{width:100%;font:14px/1.5 ui-monospace,monospace;white-space:pre;padding:.65rem;border:1px solid #9baa9f;border-radius:7px}.workflow-options summary{color:#185c42}
+</style>
+<h1>团队算力池</h1>
+<p class="muted">{{if .Repo}}当前仓库 · {{.Repo}}{{else}}连接一个可信的 GitHub 私有仓库，开始接收办公设备提供的算力。{{end}}</p>
+{{if .Err}}<p class="error" role="alert">{{.Err}}</p>{{end}}{{if .Message}}<p class="notice" role="status">{{.Message}}</p>{{end}}
+{{if .Recent}}<p class="error">最近一次调度请求失败：{{.Recent}} <a href="/#repo-setup">检查仓库设置</a></p>{{end}}
+<nav aria-label="管理入口"><a href="#github-connections">GitHub 连接</a> · <a href="#connections">仓库</a> · <a href="#runner-pools">Runner 池</a>{{if .Repo}} · <a href="#invite-devices">邀请设备</a> · <a href="#smoke-test">验收测试</a> · <a href="/workflows/connect">接入自己的 CI</a> · <a href="/jobs">任务记录</a> · <a href="#repo-setup">仓库设置</a>{{end}}</nav>
+<section class="card" id="github-connections">
+  <h2>GitHub 连接</h2>
+  <p class="muted">在 GitHub 上选择要授权的可信私库，再回到这里决定启用哪些仓库。</p>
+  {{range .GitHubConnections}}
+  <article>
+    <h3>{{.Owner}} · {{if eq .AuthMode "app"}}{{.AppSlug}}{{else}}个人访问令牌{{end}}
+      <span class="pill">{{if .Draining}}断开中{{else if .Paused}}已暂停{{else if eq .Status "connected"}}已连接{{else if eq .Status "error"}}请检查授权{{else}}待验证{{end}}</span>
+    </h3>
+    <p>仓库 · {{.RepositoryCount}}{{range .Repositories}} · {{.}}{{end}}</p>
+    {{if .Error}}<p class="error">{{.Error}}</p>{{end}}
+    {{if not .Draining}}
+    <form method="post" action="/github-connection">
+      <input type="hidden" name="id" value="{{.ID}}">
+      <button class="secondary" name="action" value="verify">验证连接</button>
+      {{if eq .AuthMode "app"}}<a href="https://github.com/apps/{{.AppSlug}}/installations/new" target="_blank" rel="noreferrer">在 GitHub 检查授权</a>{{end}}
+      {{if .Paused}}<button name="action" value="resume">恢复连接</button>{{else}}<button class="secondary" name="action" value="pause">暂停连接</button>{{end}}
+    </form>
+    {{end}}
+    {{if eq .AuthMode "app"}}
+    <details><summary>管理私钥 · {{if eq .KeyStorage "keychain"}}macOS 钥匙串{{else}}本机文件{{end}}</summary>
+      <p class="muted">这把私钥可用于此 App 的所有安装。请在此连接下的任务结束后更换私钥。操作只影响本机管理端的当前连接，其他安装及 GitHub 端的密钥保持不变。</p>
+      {{if .Draining}}<p class="notice">如果原私钥已失效，等待任务结束后可在此更换私钥，让清理继续完成。</p>{{end}}
+      {{if and (not .Draining) $.KeychainAvailable (eq .KeyStorage "file")}}
+      <form method="post" action="/github-secure-key">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <button class="secondary">将已保存的私钥移至钥匙串</button>
+      </form>
+      {{end}}
+      <form method="post" action="/github-replace-key" autocomplete="off" data-github-key>
+        <input type="hidden" name="id" value="{{.ID}}">
+        <label>选择新的 PEM 私钥 · {{.AppSlug}}<input type="file" accept=".pem" required></label>
+        {{template "key-status"}}
+        <button class="secondary" type="submit" disabled>验证并更换私钥</button>
+      </form>
+    </details>
+    {{end}}
+    {{if not .Draining}}
+    <details><summary>断开此 GitHub 连接…</summary>
+      <form method="post" action="/github-connection">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <p>此操作影响上面列出的所有仓库。运行中的任务会先完成，已配对设备和 GitHub 端的授权都会保留。</p>
+        <label><input type="checkbox" required> 在本机断开 · {{.Owner}} {{.AppSlug}}</label>
+        <button class="secondary" name="action" value="disconnect">确认断开</button>
+      </form>
+    </details>
+    {{end}}
+  </article>
+  {{end}}
+  {{if .GitHubConnections}}<hr>{{end}}
+  {{$pending := and .GitHubSetup.Stage (ne .GitHubSetup.Stage "connected")}}
+  {{if eq .GitHubSetup.Stage "connected"}}
+  <p class="notice" role="status">已连接 {{.GitHubSetup.Owner}}。<a href="#repos-{{.GitHubSetup.ConnectionID}}">选择要启用的仓库</a></p>
+  {{end}}
+  <details {{if or (not .GitHubConnections) $pending .GitHubSetup.Error}}open{{end}}><summary>创建私有 GitHub App</summary>
+    {{if .GitHubSetup.Error}}<p class="error" role="alert">{{.GitHubSetup.Error}}</p>{{end}}
+    <form method="post" action="/github-connect" target="_blank" data-github-setup data-stage="{{.GitHubSetup.Stage}}" data-connected="{{.GitHubSetup.ConnectionID}}">
+      {{if $pending}}
+      {{if .GitHubSetup.Repository}}
+      <input type="hidden" name="repository" value="{{.GitHubSetup.Repository}}">
+      <p>继续完成 {{.GitHubSetup.Repository}} 的设置。</p>
+      {{else}}
+      <input type="hidden" name="account_type" value="{{.GitHubSetup.AccountType}}">
+      <input type="hidden" name="organization" value="{{.GitHubSetup.Organization}}">
+      <p>GitHub App 所有者 · {{or .GitHubSetup.Owner .GitHubSetup.Organization "个人账号"}}</p>
+      {{end}}
+      {{if eq .GitHubSetup.Stage "creating"}}
+      <p role="status">请在 GitHub 中确认创建，并在安装期间保持管理端运行。</p>
+      {{else if eq .GitHubSetup.Stage "exchanging"}}
+      <p role="status">正在本机保存私钥…</p>
+      {{else}}
+      <p role="status">在 GitHub 上选择 <strong>Only select repositories</strong>，勾选需要的私库并确认安装。</p>
+      <button>继续安装</button>
+      {{end}}
+      {{if ne .GitHubSetup.Stage "exchanging"}}<button class="secondary" formaction="/github-cancel" formtarget="_self" formnovalidate>取消设置</button>{{end}}
+      {{if or (eq .GitHubSetup.Stage "installing") (eq .GitHubSetup.Stage "paused")}}<p><small>取消会删除本机保存的私钥，GitHub 上的 App 仍会保留。</small></p>{{end}}
+      {{else}}
+      <label>这些仓库属于谁？
+        <select name="account_type"><option value="personal">我的个人账号</option><option value="organization">组织</option></select>
+      </label>
+      <label>组织名（仅组织需要）
+        <input name="organization" placeholder="example" maxlength="39" pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)*" autocomplete="off" autocapitalize="none" spellcheck="false">
+        <small>例如，组织地址为 github.com/example 时，填写 example。</small>
+      </label>
+      <p>在 GitHub 上创建 App 后，选择 <strong>Only select repositories</strong> 并勾选需要授权的仓库。私钥只保存在本机。</p>
+      <p class="muted">Administration 读写权限用于注册临时 Runner，Actions 读写权限用于接单、验收和重试。</p>
+      <label><input type="checkbox" name="workflow_read" value="true"> 允许预览工作流并核实非默认分支的提交（Contents 只读）</label>
+      <label><input type="checkbox" name="variables_write" value="true"> 允许以后启用 GitHub 托管 Runner 兜底（Variables 读写）</label>
+      <small>应用可修改获授权仓库的 Actions 变量。兜底默认关闭，可在各仓库设置中单独开启。</small>
+      <button>连接 GitHub</button>
+      {{end}}
+    </form>
+    <p class="muted">完成授权后请回到这里。<a href="/?refresh=github#github-connections" data-refresh-github>刷新连接状态</a></p>
+  </details>
+  <details><summary>高级 · 已有 GitHub App 或个人访问令牌（PAT）</summary>
+    <p><a href="{{if .Repo}}#pat-add{{else}}#repo-setup{{end}}">使用个人访问令牌连接</a></p>
+    <h3>连接已有 GitHub App</h3>
+    <p>请为已安装的 App 授权至少一个可用私库，并授予 Actions 和 Administration 读写权限。预览工作流和核实非默认分支的提交还需要 Contents 只读权限。无需先配置 PAT，也无需在此登录 GitHub。</p>
+    <p class="notice">这把私钥可用于该 App 的所有安装，请只在可信管理端操作。检查时会列出安装，不保存私钥。确认连接后才会为所选安装保存私钥，仓库需另行添加。</p>
+    <form method="post" action="/github-import" autocomplete="off" data-github-key>
+      <label>App ID 或 Client ID<input name="identifier" required pattern="([1-9][0-9]{0,18}|[A-Za-z][A-Za-z0-9._\-]{1,99})" maxlength="100" autocomplete="off" spellcheck="false" autocapitalize="none"></label>
+      <label>GitHub App 私钥<input type="file" accept=".pem" required></label>
+      {{template "key-status"}}
+      <button class="secondary" type="button" data-inspect="/github-inspect" disabled>检查安装实例</button>
+      <label hidden>安装实例
+        <select name="installation_id" required disabled data-select="请选择安装" data-suspended="已暂停" data-unavailable="未找到可用安装，请在 GitHub 确认此 App 的安装和授权。"></select>
+      </label>
+      <button type="submit" disabled>连接所选安装</button>
+    </form>
+    <p class="muted">Mac 使用 macOS 钥匙串保存新私钥，钥匙串不可用时停止保存。Linux 使用权限为 0600 的本机文件。</p>
+  </details>
+</section>
+<section class="card" id="connections">
+  <h2>仓库</h2>
+  <p class="muted">新仓库默认不允许任何设备接单。请为仓库选择一个 <a href="#runner-pools">Runner 池</a> 来允许设备接单。切换仓库会显示对应的任务队列、记录和设置，其他仓库仍能接单。</p>
+  {{range .Connections}}
+  <article>
+    <h3>{{.Repository}} {{if .Selected}}<span class="pill">当前仓库</span>{{end}}</h3>
+    <p>{{if eq .AuthMode "app"}}GitHub App · {{.AppSlug}}{{else}}个人访问令牌{{end}} · {{if .Draining}}清理完成后断开{{else if .Paused}}已暂停{{else if eq .PoolID "none"}}未分配设备{{else}}已启用{{end}}{{if .GitHubPaused}} · <a href="#github-connections">GitHub 连接已暂停</a>{{end}} · 运行中 {{.Active}}</p>
+    {{if .Draining}}
+    <form method="post" action="/connection"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary" name="action" value="pause">取消断开，保持暂停</button></form>
+    {{else}}
+    <form method="post" action="/pool-assign" class="row">
+      <input type="hidden" name="id" value="{{.ID}}"><input type="hidden" name="previous_pool_id" value="{{.PoolID}}">
+      {{$current := .PoolID}}
+      <label>Runner 池<select name="pool_id">
+        <option value="none" {{if eq $current "none"}}selected{{end}}>无设备</option>
+        {{range $.Pools}}<option value="{{.ID}}" {{if eq .ID $current}}selected{{end}}>{{.Name}} ({{len .Devices}})</option>{{end}}
+        <option value="all" {{if eq $current "all"}}selected{{end}}>所有设备，含未来配对的设备</option>
+      </select></label>
+      <button>应用设备池</button>
+    </form>
+    <form method="post" action="/connection">
+      <input type="hidden" name="id" value="{{.ID}}">
+      {{if not .Selected}}<button name="action" value="switch">切换到此仓库</button>{{end}}
+      {{if .Paused}}<button name="action" value="resume">恢复接单</button>{{else}}<button class="secondary" name="action" value="pause">暂停接单</button>{{end}}
+    </form>
+    <details><summary>断开仓库连接…</summary>
+      <form method="post" action="/connection">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <p>当前任务会先运行完毕。断开本机连接后，GitHub 端的授权和设备配对仍会保留。</p>
+        <label><input type="checkbox" required> 在本机断开 · {{.Repository}}</label>
+        <button class="secondary" name="action" value="disconnect">确认断开</button>
+      </form>
+    </details>
+    {{end}}
+  </article>
+  {{end}}
+  {{if .Connections}}<hr>{{end}}
+  {{range .GitHubConnections}}
+  {{if and (eq .AuthMode "app") (not .Draining) (not .Paused)}}
+  <details id="repos-{{.ID}}" {{if eq .ID $.GitHubSetup.ConnectionID}}open{{end}}><summary>添加仓库 · {{.Owner}} / {{.AppSlug}}</summary>
+    <form method="post" action="/connection-add" data-app-repos>
+      <input type="hidden" name="auth_mode" value="app"><input type="hidden" name="id" value="{{.ID}}">
+      <button type="button" class="secondary" data-load-repos hidden>列出已获授权的私库</button>
+      <p class="muted" role="status" data-loading="正在查询 GitHub…" data-empty="没有可添加的私库，请在「GitHub 连接」中检查授权范围。" data-prompt="请至少选择一个私库。" data-failure="未能获取仓库列表，请验证此 GitHub 连接。"></p>
+      <div data-repo-choices>
+        <label>填写此 GitHub App 已获授权的私库，每行一个
+          <textarea name="repositories" rows="3" required spellcheck="false" autocomplete="off" placeholder="company/frontend&#10;company/backend"></textarea>
+        </label>
+      </div>
+      {{template "new-pool-choice" $.Pools}}
+      <button type="submit">验证并连接仓库</button>
+    </form>
+  </details>
+  {{end}}
+  {{end}}
+  {{if .Repo}}
+  <details id="pat-add"><summary>使用个人访问令牌添加仓库</summary>
+    <form method="post" action="/connection-add">
+      <input type="hidden" name="auth_mode" value="pat"><input type="hidden" name="id" value="{{.Repo}}">
+      <label>私有仓库<input name="repository" required autocomplete="off" spellcheck="false" placeholder="company/builds"></label>
+      <label>此仓库的精细权限令牌<input name="token" required type="password" autocomplete="off"></label>
+      {{template "new-pool-choice" .Pools}}
+      <button>验证并连接仓库</button>
+    </form>
+  </details>
+  {{else}}<p><a href="#repo-setup">使用个人访问令牌连接</a></p>{{end}}
+</section>
+<section class="card" id="runner-pools">
+  <h2>Runner 池</h2>
+  <p class="muted">选择哪些已配对设备可以接收新任务，再到<a href="#connections">仓库</a>为仓库分配设备池。设备可以加入多个池，变更成员不会中断正在运行的任务。</p>
+  {{range .Pools}}
+  {{$pool := .}}
+  <article>
+    <h3>{{.Name}} <span class="pill">设备 · {{len .Devices}}</span></h3>
+    {{$used := false}}
+    <p>仓库{{range $.Connections}}{{if eq .PoolID $pool.ID}}{{$used = true}} · {{.Repository}}{{end}}{{end}}{{if not $used}} · 未分配{{end}}</p>
+    <details><summary>编辑成员或名称</summary>
+      <form method="post" action="/pool-save">
+        {{template "pool-version" .}}
+        <label>设备池名称<input name="name" value="{{.Name}}" required maxlength="64"></label>
+        <input type="hidden" name="devices" value="">
+        {{range $.Devices}}<label><input type="checkbox" name="devices" value="{{.ID}}" {{if $pool.Contains .ID}}checked{{end}}> {{.Name}} · <small>{{.ID}}</small></label>{{end}}
+        <button>保存设备池</button>
+      </form>
+    </details>
+    {{if not $used}}
+    <details><summary>删除设备池…</summary>
+      <form method="post" action="/pool-delete">
+        {{template "pool-version" .}}
+        <label><input type="checkbox" required> 删除设备池并保留设备配对 · {{.Name}}</label>
+        <button class="secondary">确认删除</button>
+      </form>
+    </details>
+    {{end}}
+  </article>
+  {{end}}
+  {{if .Pools}}<hr>{{end}}
+  <details><summary>新建 Runner 池</summary>
+    <form method="post" action="/pool-save">
+      <label>设备池名称<input name="name" required maxlength="64" placeholder="设计团队"></label>
+      <input type="hidden" name="devices" value="">
+      {{range .Devices}}<label><input type="checkbox" name="devices" value="{{.ID}}"> {{.Name}} · <small>{{.ID}}</small></label>
+      {{else}}<p>暂无已配对设备，可稍后添加成员。</p>{{end}}
+      <button>创建设备池</button>
+    </form>
+  </details>
+</section>
+{{if not .Repo}}
+{{template "repo-setup" .}}
+{{else}}
+{{$inviteFirst := or (not .Devices) .Issued .InviteArch}}
+{{if $inviteFirst}}{{template "invite-devices" .}}{{end}}
+<section class="card" id="smoke-test"><h2>一键验收</h2>
+<p>首次使用时，先<a href="/smoke/setup">检查验收工作流</a>。GitHub 缺少工作流时，可从检查结果打开预填的文件编辑器。</p>
+<form method="post" action="/smoke" class="row"><input type="hidden" name="connection_id" value="{{.Repo}}"><label>运行架构<select name="arch"><option value="auto">自动选择可接单设备</option><option value="arm64">ARM64</option><option value="x64">x64</option></select></label><button type="submit">运行验收测试</button></form>
+</section>
+<p><a href="/jobs.csv" download>导出 CSV</a> · <a id="refresh-now" href="/monitor">刷新运行状态</a> <small> · 页面打开时自动更新</small></p><p id="monitor-message" role="status"></p>
+<div id="activity" data-repo="{{.Repo}}"><p>正在读取任务队列和设备报告…</p></div><script defer src="/monitor.js"></script>
+{{if not $inviteFirst}}{{template "invite-devices" .}}{{end}}
+{{template "repo-setup" .}}
+<details class="card"><summary>自己的工作流该用哪个标签？</summary><p>普通任务只需填写 <code>runs-on: sparemill</code>。{{if .DefaultArch}}这个仓库使用已保存的 {{.DefaultArch}} 架构。{{else}}首台设备报告后，Coordinator 会选择并保存仓库默认架构。{{end}}需要特定架构的任务可指定 <code>sparemill-arm64</code> 或 <code>sparemill-x64</code>。需要更大或更小的 VM 时，<code>sparemill-4cpu-8gib</code> 使用默认架构、4 个 vCPU 和 8 GiB 内存，<code>sparemill-arm64-4cpu-8gib</code> 同时指定 ARM64。省略规格时使用仓库的 VM 资源设置。原有的 <code>local-ci-arm64</code> 和 <code>local-ci-x64</code> 继续有效。</p></details>
+{{end}}
+<div class="row"><a href="/">刷新状态</a><a href="/updates">软件更新</a><form method="post" action="/quit"><button class="secondary">退出 Coordinator</button></form></div>
+{{end}}
+
+{{define "key-status"}}
+<small>请选择 UTF-8 编码的 PEM 文件，最大 32 KiB。</small>
+<p role="status" data-key-status data-busy="正在向 GitHub 验证…" data-invalid="请选择不超过 32 KiB 的有效 UTF-8 PEM 文件。" data-failed="无法验证私钥，请检查 App、私钥及网络连接后重试。"></p>
+<noscript><p class="error">请用本机 CLI 或启用 JavaScript 后选择 PEM 文件。</p></noscript>
+{{end}}
+
+{{define "pool-version"}}
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="previous_name" value="{{.Name}}">
+<input type="hidden" name="previous_devices" value="{{range $i,$id := .Devices}}{{if $i}},{{end}}{{$id}}{{end}}">
+{{end}}
+
+{{define "new-pool-choice"}}
+<label>Runner 池<select name="pool_id">
+  <option value="none">无设备</option>
+  {{range .}}<option value="{{.ID}}">{{.Name}} ({{len .Devices}})</option>{{end}}
+  <option value="all">所有设备，含未来配对的设备</option>
+</select></label>
+{{end}}
+
+{{define "repo-setup"}}
+<details class="card" id="repo-setup" {{if or .SettingsError .App.Stage .App.Error .Hosted.Error}}open{{end}}><summary>{{if .Repo}}GitHub 仓库设置 · {{.Repo}}{{else}}使用个人访问令牌连接私库{{end}}</summary>
+{{if not .Repo}}<p>验证通过后，请在「仓库」中分配 Runner 池。新仓库默认无设备。</p>{{end}}
+<form method="post" action="/settings"><input type="hidden" name="connection_id" value="{{.Repo}}">
+<label>仓库地址<input name="repository" value="{{.FormRepo}}" placeholder="https://github.com/company/builds 或 company/builds" data-pattern="{{.RepositoryPattern}}" required spellcheck="false" autocomplete="off" {{if .Repo}}readonly{{end}}></label>
+{{if .App.Error}}<p class="error" role="alert">{{.App.Error}}</p>{{end}}
+{{if .HasApp}}
+<p class="notice">当前连接方式为{{if eq .AuthMode "app"}} GitHub App{{else}}个人访问令牌{{end}}</p>
+<label>认证方式 <select name="auth_mode"><option value="app" {{if eq .AuthMode "app"}}selected{{end}}>GitHub App</option><option value="pat" {{if eq .AuthMode "pat"}}selected{{end}}>个人访问令牌（PAT）</option></select></label>
+{{else if or .Repo .App.Stage}}
+<p>可为当前仓库创建 GitHub App 以切换认证方式。如需独立添加其他 App，请到<a href="#github-connections">GitHub 连接</a>。</p>
+<p class="muted">Administration 读写权限用于注册临时 Runner，Actions 读写权限用于接单、验收和重试。</p>
+{{if not .App.Stage}}<label><input type="checkbox" name="preview"> 允许预览工作流并核实非默认分支的提交（Contents 只读）</label>{{end}}
+<button formaction="/github-app/new" formtarget="_blank" formnovalidate>{{if or (eq .App.Stage "paused") (eq .App.Stage "installing")}}继续安装{{else}}连接 GitHub App{{end}}</button>
+{{if .App.Stage}}<button class="secondary" formaction="/github-app/cancel" formnovalidate>停止等待</button> <a href="/#repo-setup">刷新连接状态</a>{{end}}
+{{end}}
+
+<label><input type="checkbox" name="trustedBranches" {{if .TrustedBranches}}checked{{end}} aria-describedby="branch-policy-hint branch-policy-risk"> 允许本仓库的可信分支和 PR</label>
+<input type="hidden" name="trustedBranches" value="off">
+<p class="muted" id="branch-policy-hint">关闭时，仅默认分支的推送和手动运行可以申请 VM。开启后，有写权限的个人账号还可通过同仓 PR 申请 VM，目标必须是默认分支，无需额外授权。其他分支的推送和手动运行还需要 Contents 只读权限，以核实最新提交。</p>
+<p class="notice" id="branch-policy-risk">代码可能在审核前就在已配对设备上运行。请确认所有能推送代码的人都可信。请勿给 Fork 或 <code>pull_request_target</code> 任务使用 SpareMill 标签。</p>
+<label><input type="checkbox" name="autoRetryRunnerLoss" {{if .AutoRetryRunnerLoss}}checked{{end}} aria-describedby="retry-hint"> Runner 失联后在另一台设备重试一次</label>
+<input type="hidden" name="autoRetryRunnerLoss" value="off">
+<p class="muted" id="retry-hint">适用于可以从头重复执行的任务。首次运行因设备失联而中断时，待原工作流结束、另一台设备可用后，Coordinator 请求 GitHub 从头重跑。代码或测试失败、原因不明的中断都保留原结果。GitHub 也可能重跑依赖此任务的 job。已有令牌需具备 Actions 读写权限。</p>
+<section class="workflow-options" aria-labelledby="hosted-heading">
+  <h3 id="hosted-heading">GitHub 托管 Runner 兜底</h3>
+  <label><input type="checkbox" name="hostedFallback" {{if .HostedFallback}}checked{{end}} aria-describedby="hosted-hint hosted-cost"> 本地算力不足时允许新任务使用 GitHub 托管的 Linux Runner</label>
+  <input type="hidden" name="hostedFallback" value="off">
+  <p id="hosted-hint">保留 <code>runs-on: sparemill</code> 的任务仍只在本地跑。如需开启，请为本仓库的 GitHub App 或个人令牌授予 <strong>Variables 读写权限</strong>。选定默认架构，默认规格不超过 2 vCPU、8192 MiB。勾选并验证保存后，替换需要兜底的任务中 <code>runs-on</code> 这一行。</p>
+  <p id="hosted-cost" class="notice">GitHub 可能收取托管费用。管理端离线时，GitHub 沿用上次发布的 <code>SPAREMILL_HOSTED</code> 变量值。已排队或正在运行的任务不会改派。</p>
+  {{if .Hosted.Error}}<p class="error" role="alert">{{.Hosted.Error}}</p>{{end}}
+  {{if .Hosted.Enabled}}
+  <p role="status">上次发布的执行位置 · <strong>{{if eq .Hosted.Target "local"}}本地设备{{else if eq .Hosted.Target "arm64"}}GitHub · Ubuntu 24.04 ARM64{{else if eq .Hosted.Target "x64"}}GitHub · Ubuntu 24.04 x64{{else}}等待同步{{end}}</strong>
+    {{if not .Hosted.CheckedAt.IsZero}}<small> · 上次检查 {{.Hosted.CheckedAt.Local.Format "01-02 15:04:05"}}</small>{{end}}</p>
+  {{end}}
+  <details {{if .Hosted.Enabled}}open{{end}}><summary>复制自动选择执行位置的工作流配置</summary>
+    <p>私库的标准托管 Runner 提供 2 vCPU 和 8 GB 内存。请确认任务适用。标签指定资源或架构的任务仍只在本地跑。检查后，本地空闲设备仍可能被其他任务占用。</p>
+    <textarea id="hosted-yaml" readonly rows="2" aria-label="自动调度 YAML" spellcheck="false">{{.Hosted.RunsOn}}</textarea>
+    {{template "copy-yaml" "hosted-yaml"}}
+    <p class="muted">如需恢复仅本地运行，请改回 <code>runs-on: sparemill</code>。撤销 Variables 权限前请先关闭兜底并保存。</p>
+  </details>
+</section>
+<section class="workflow-options" aria-labelledby="cache-heading">
+  <h3 id="cache-heading">依赖和 Docker 缓存</h3>
+  <label><input type="checkbox" name="docker" {{if .Docker}}checked{{end}} aria-describedby="docker-hint"> 在新建的本地 VM 中准备无特权 Docker 和 Buildx</label>
+  <input type="hidden" name="docker" value="off">
+  <p class="muted" id="docker-hint">请先升级共享端。启用后，本仓库的每台新 VM 都会增加准备时间。只有 Docker 构建需要此选项。</p>
+  <details><summary>复制工作流缓存步骤</summary>
+    <p>将对应步骤放在检出代码之后，替换原来的依赖安装或镜像构建步骤。按项目调整版本和锁文件路径。pnpm 需在 <code>package.json</code> 中指定 <code>packageManager</code>。使用 Docker 时请先勾选上方选项并保存。</p>
+    <p class="notice">缓存存放在 GitHub Actions，占用仓库存储额度。这些示例仅在推送至默认分支时写入缓存。拉取请求可以读取缓存，请勿在缓存的依赖或镜像层中包含凭证、密钥或敏感文件。</p>
+    {{range .CacheRecipes}}
+    <details><summary>{{.Title}}</summary>
+      <textarea id="cache-{{.ID}}" readonly rows="10" aria-label="{{.Title}} 缓存 YAML" spellcheck="false">{{.YAML}}</textarea>
+      {{template "copy-yaml" (printf "cache-%s" .ID)}}
+    </details>
+    {{end}}
+  </details>
+</section>
+<details><summary>个人访问令牌（PAT）</summary>
+<p id="token-hint" class="muted">填写仓库后会显示预填权限的 GitHub 链接。</p>
+<div id="token-links" hidden>
+  <label><input type="checkbox" id="token-workflow-read"> 为新令牌加入 Contents 只读权限，以便预览工作流并核实非默认分支的提交</label>
+  <p><a id="token-with-smoke" data-actions="write" target="_blank" rel="noreferrer">创建接单和一键验收令牌</a>（Actions 读写）<span id="token-daily-option"><br>
+     <a id="token-daily" data-actions="read" target="_blank" rel="noreferrer">创建仅用于日常接单的令牌</a>（Actions 只读）</span></p>
+  <p>在新打开的 GitHub 页面，确认 <strong>Resource owner</strong>，在 <strong>Repository access → Only select repositories</strong> 中只选 <strong id="token-repository"></strong>。链接会预填注册临时 Runner 所需的 Administration 读写权限。</p>
+  <p>确认有效期后点 <strong>Generate token</strong>，复制令牌并粘贴到下方。若 GitHub 显示 Pending，请先让组织管理员批准。</p>
+</div>
+<noscript><p>在 <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noreferrer">GitHub 创建 Fine-grained token</a>。选择仓库所有者，在 Only select repositories 中勾选目标私库，授予 Administration 读写和 Actions 读取权限。需要一键验收或失联重试时，将 Actions 设为读写。</p></noscript>
+
+<label>GitHub 令牌<input type="password" name="token" autocomplete="off" {{if .Repo}}placeholder="留空保留现有令牌"{{else}}placeholder="粘贴刚刚复制的令牌"{{end}}></label>
+</details>
+<details><summary>普通任务的默认架构 · {{if .DefaultArch}}{{.DefaultArch}}{{else}}自动推荐{{end}}</summary>
+<p>Coordinator 根据已连接的共享设备推荐并保存仓库默认架构。使用 <code>runs-on: sparemill</code> 的任务始终等待该架构的设备。{{if .RecommendedArch}}当前设备推荐 {{.RecommendedArch}}。{{end}}</p>
+<label>仓库默认架构<select name="defaultArch">{{if not .DefaultArch}}<option value="">根据设备自动推荐并保存</option>{{end}}<option value="arm64" {{if eq .DefaultArch "arm64"}}selected{{end}}>ARM64</option><option value="x64" {{if eq .DefaultArch "x64"}}selected{{end}}>x64</option></select></label>
+</details>
+<details><summary>每个任务的资源 · {{.CPUs}} vCPU / {{.Memory}} MiB</summary>
+<div class="row"><label>每个任务的 vCPU<input name="cpus" type="number" min="1" max="256" value="{{.CPUs}}" required></label>
+<label>每个任务的内存（MiB）<input name="memory" type="number" min="1024" max="1048576" value="{{.Memory}}" required></label></div>
+</details>
+<button>验证并保存配置</button></form>
+<script defer src="/coordinator-repository.js"></script>
+</details>
+{{end}}
+
+{{define "copy-yaml"}}
+<button type="button" class="secondary" data-copy-yaml="{{.}}" hidden>复制 YAML</button>
+<small role="status" data-success="已复制" data-manual="请手动选择并复制文本。"></small>
+{{end}}
+
+{{define "invite-devices"}}
+<section class="card" id="invite-devices"><h2>邀请员工设备</h2>
+{{if .InviteArch}}<p class="notice">当前队列需要 {{.InviteArch}} 设备。请将邀请私下发给拥有{{if eq .InviteArch "x64"}} Intel 或 AMD 电脑{{else}} Apple 芯片或 ARM64 电脑{{end}}的同事。</p>{{end}}
+<form method="post" action="/invite"><input type="hidden" name="invite_arch" value="{{.InviteArch}}"><input type="hidden" name="view" value="current">
+<label>Coordinator 的 HTTPS 地址<input name="address" type="url" value="{{.Address}}" id="device-address" placeholder="https://ci.example.com" required></label>
+<p class="muted">使用公司内网或 VPN 时，HTTPS 代理应转发到本机 127.0.0.1:8787。生成邀请前会自动检查地址。</p>
+<button type="button" class="secondary" id="check-address" {{if not .Repo}}disabled{{end}}>检查地址</button>
+<span id="address-status" role="status" data-progress="正在检查，请稍候…" data-ok="地址已连到这台 Coordinator。员工设备仍需有网络访问权限。" data-found="已填入地址。可点击「检查地址」确认。" data-empty="未找到匹配的转发。可在这里配置 Serve，或填写公司的 HTTPS 地址。" data-retry="Serve 已配置。首次签发证书可能需要一点时间，请稍后再检查地址。" data-error="请求失败，请刷新并重试。"></span>
+<details><summary>使用已安装的 Tailscale（可选）</summary>
+<button type="button" class="secondary" id="detect-address" {{if not .Repo}}disabled{{end}}>检测 Tailscale 地址</button>
+<button type="button" class="secondary" id="setup-serve" {{if not .Repo}}disabled{{end}} data-confirm="允许有权限的 Tailscale 设备通过 HTTPS 访问本机设备 API？退出后转发仍然有效。证书公开日志可能包含本机域名。保留现有转发设置。">配置 Serve…</button>
+<p id="serve-approval" hidden>请 Tailscale 管理员启用 MagicDNS 和 HTTPS，然后重新配置。<a href="https://login.tailscale.com/admin/dns" target="_blank" rel="noopener noreferrer">打开 Tailscale DNS 设置</a></p></details>
+<details><summary>一次邀请多位同事</summary><label>邀请份数<input name="count" type="number" min="1" max="50" placeholder="1"></label><label>同事姓名或备注，每行一位<textarea name="recipients" rows="3" maxlength="4500" placeholder="小林&#10;小陈"></textarea></label><p class="muted">只填份数即可生成多份独立邀请。填写姓名时可留空份数，由程序自动计数。</p></details>
+<button name="mode" value="team" {{if not .Repo}}disabled{{end}}>生成员工邀请</button>
+<details><summary>同机试跑或仅生成配对码</summary>
+<p>同机试跑时使用回环地址。仅生成配对码会跳过地址检查，请另行提供设备 API 地址。</p>
+<button class="secondary" name="mode" value="local" formnovalidate {{if not .Repo}}disabled{{end}}>生成同机试跑邀请</button>
+<button class="secondary" name="mode" value="code" formnovalidate {{if not .Repo}}disabled{{end}}>仅生成配对码</button></details>
+<p class="muted">每份邀请独立，10 分钟内可使用一次。</p></form>
+{{if gt (len .Issued) 1}}<p>每位同事只需收到自己的一行邀请。</p>
+{{range .Issued}}<div data-invitation-result="{{.ID}}"><label>{{.DisplayName}}<input id="invitation-{{.ID}}" readonly value="{{.Text}}" autocomplete="off" spellcheck="false"></label>
+<button type="button" class="secondary" data-copy-invite="{{.ID}}" id="copy-{{.ID}}">复制给 {{.DisplayName}}</button> <span id="result-{{.ID}}" role="status"></span></div>{{end}}
+{{else if .Invitation}}<div data-invitation-result="{{(index .Issued 0).ID}}"><label>{{if .LocalInvitation}}仅在这台机器使用的邀请{{else if (index .Issued 0).Recipient}}发给 {{(index .Issued 0).Recipient}} 的邀请{{else}}发给员工的邀请{{end}}<input id="pairing-invitation" readonly value="{{.Invitation}}" autocomplete="off" spellcheck="false"></label>
+<button type="button" class="secondary" id="copy-invitation">复制邀请</button> <span id="copy-result" role="status"></span>
+<p>{{if .LocalInvitation}}在这台机器上打开 Runner{{else}}将整行邀请私下发给一位员工。请员工连上公司网络、打开 Runner{{end}}，粘贴后选择「配对并开始共享」或「仅配对」。</p></div>
+{{else if .Invite}}<div data-invitation-result="{{(index .Issued 0).ID}}"><p class="notice">配对码 <code>{{.Invite}}</code></p><p>请将设备 API 地址和配对码一起私下交给员工。</p></div>{{end}}
+{{if .Invitations}}<details open><summary>邀请记录</summary><div class="device-table"><table><thead><tr><th>同事或备注</th><th>状态</th><th>操作</th></tr></thead><tbody id="invite-rows">
+{{template "invite-rows" .Invitations}}</tbody></table></div><a href="/#invite-devices">刷新邀请状态</a></details>{{end}}
+<script defer src="/coordinator-invite.js"></script>
+</section>
+{{end}}
+
+{{define "invite-rows"}}{{range .}}<tr data-invite-id="{{.ID}}" data-state="{{.Status}}"><td>{{.DisplayName}}{{if .Arch}}<small>{{.Arch}}</small>{{end}}</td><td>{{.StateText}}{{if .DeviceName}} · {{.DeviceName}}{{end}}{{if eq .Status "pending"}}<small>到 {{.ExpiresAt.Local.Format "15:04"}} 有效</small>{{end}}</td>
+<td>{{if ne .Status "used"}}{{if .CanCopy}}<a href="/invite/current?batch={{.ID}}#invite-devices">查看邀请</a>{{end}}
+<form method="post" action="/invite/reissue" style="display:inline"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary">补发</button></form>{{if eq .Status "pending"}}
+<form method="post" action="/invite/revoke" style="display:inline"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary">撤销</button></form>{{end}}{{end}}</td></tr>{{end}}
+{{end}}

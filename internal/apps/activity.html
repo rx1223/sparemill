@@ -1,0 +1,32 @@
+{{define "content"}}<p><a href="/">返回 Coordinator</a></p>{{template "activity" .}}{{end}}
+{{define "activity"}}
+{{if .Smoke}}<section class="card" id="smoke-result" aria-label="最近的验收测试"><h2>最近的验收测试</h2>
+<p><strong class="pill">{{.Smoke.Label}}</strong> · {{.Smoke.Pool}} · {{.Smoke.Branch}}</p>
+{{if .Smoke.Summary}}<p>{{.Smoke.Summary}}</p>{{end}}
+{{if .Smoke.RunURL}}<a href="{{.Smoke.RunURL}}" target="_blank" rel="noreferrer">GitHub 运行 #{{.Smoke.RunID}}</a>{{end}}
+{{if .Smoke.JobURL}} · <a href="{{.Smoke.JobURL}}" target="_blank" rel="noreferrer">Job #{{.Smoke.JobID}}</a>{{end}}
+{{if and (eq .Smoke.Status "failed") .Smoke.JobID}}<p>此时间线记录第一次运行。后续重跑的执行设备和 VM 回收情况可在<a href="/jobs">任务记录</a>查看。</p>{{end}}
+{{if eq .Smoke.Status "passed"}}<p><a href="/workflows/connect">接入自己的第一个 CI</a>，选择工作流和 job 后可预览标签。例如 <code>runs-on: sparemill</code>，提交到默认分支，再到<a href="/jobs">任务记录</a>核对执行设备。{{if .Repo}}<a href="https://github.com/{{.Repo}}/actions" target="_blank" rel="noreferrer">打开仓库的 Actions</a>{{end}}</p>{{end}}
+<ol class="stages">{{range .Smoke.Stages}}<li class="{{if .Seen}}seen{{end}}"><strong>{{.Name}}</strong><span>{{.Detail}}</span></li>{{end}}</ol>
+{{if .Smoke.Steps}}<details id="github-steps"><summary>GitHub 测试步骤</summary><ul>{{range .Smoke.Steps}}<li>{{.Name}} · {{if .Conclusion}}{{.Conclusion}}{{else}}{{.Status}}{{end}}</li>{{end}}</ul></details>{{end}}
+</section>{{end}}
+{{if .SmokeError}}<p class="error">更新验收记录遇到问题：{{.SmokeError}} <a href="/#smoke-test">查看验收设置</a></p>{{end}}
+<section class="card">
+<h2>排队中的任务{{if .Jobs}} · {{len .Jobs}}{{end}}</h2>
+{{if .Observed}}<p class="muted">GitHub 队列采样于 {{.Observed}}{{if .Branch}} · 默认分支 {{.Branch}}{{end}}。</p>{{end}}
+{{if .QueueError}}<p class="error">读取队列失败：{{.QueueError}}{{if .Observed}}。以下为上次成功采样。{{end}} <a href="/#repo-setup">检查仓库和令牌设置</a></p>{{end}}
+{{if .PolicyWarning}}<p class="notice">{{.PolicyWarning}}</p>{{end}}
+{{if .Truncated}}<p class="notice">本次查询达到条数上限，仅显示已读取的任务。</p>{{end}}
+{{range .Jobs}}<article><h3><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Name}}</a></h3>
+<p class="muted">{{.Workflow}}{{if .Branch}} · {{.Branch}}{{end}}{{if .Event}} · {{.Event}}{{end}} · job #{{.ID}} · 创建于 {{.Created}}<br><code>{{.Labels}}</code>{{if .CPUs}} · {{if .Arch}}{{.Arch}} · {{end}}{{.CPUs}} vCPU · {{.MemoryMiB}} MiB{{end}}</p>
+<p>{{.Reason}}</p>{{if .ActionURL}}<a href="{{.ActionURL}}">{{.ActionLabel}}</a>{{end}}</article>{{else}}{{if not .QueueError}}<p>当前扫描范围内没有等待本池执行的任务。</p>{{end}}{{end}}
+<small>这里列出使用本池标签的任务。<a href="/#repo-setup">仓库的分支策略</a>决定哪些任务可以请求新 VM。Runner 上线后，GitHub 决定具体分派。</small>
+</section>
+<section class="card" id="devices"><h2>已配对的设备{{if .Devices}} · {{len .Devices}}{{end}}</h2>
+{{if .DeviceArch}}<p>显示 {{.DeviceArch}} 设备 · <a href="/monitor#devices">显示全部设备</a></p>{{end}}
+{{if .Active}}<p>正在使用 {{.Active}} 个设备租约。</p>{{end}}
+{{if .Devices}}<div class="device-table"><table><thead><tr><th>设备</th><th>共享状态</th><th>可用额度</th><th>上次报告</th><th>授权</th></tr></thead><tbody>
+{{range .Devices}}<tr><td>{{.Name}}<small>{{.Arch}}</small></td><td>{{.Status}}</td><td>{{.Capacity}}</td><td>{{.LastSeen}}</td><td>{{if .ID}}<details id="device-{{.ID}}"><summary>管理</summary><p>撤销后，「{{.Name}}」需要新邀请才能重新加入。当前任务可能中断。</p><form method="post" action="/revoke"><input type="hidden" name="id" value="{{.ID}}"><button class="secondary" id="revoke-{{.ID}}">确认撤销授权</button></form></details>{{end}}</td></tr>{{end}}
+</tbody></table></div>{{else if .DeviceArch}}<p>暂无上报此架构的设备。<a href="/?invite_arch={{.DeviceArch}}#invite-devices">邀请 {{.DeviceArch}} 设备</a></p>{{else}}<p><a href="/#invite-devices">邀请第一台设备</a>。员工粘贴邀请并配对后，这里会显示设备名称和共享状态。</p>{{end}}
+</section>
+{{end}}

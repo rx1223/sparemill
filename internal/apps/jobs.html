@@ -1,0 +1,62 @@
+{{define "content"}}
+<style>
+.job-table{width:100%;border-collapse:collapse;font-size:.94rem}.job-table th,.job-table td{text-align:left;padding:.65rem;vertical-align:top;border-bottom:1px solid #d5dbe4}.job-table th{white-space:nowrap}.job-table th:first-child{min-width:11rem}
+.job-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:1rem;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.job-metrics strong{display:block;font-size:1.4rem;color:#185c42}.job-metrics small{display:block}.job-details summary{cursor:pointer;color:#185c42;font-weight:600}.job-details p{margin:.75em 0 0}.job-estimate{min-width:9rem}
+</style>
+<h1>任务记录</h1>
+<p><a href="/">返回 Coordinator</a> · <a href="/jobs">刷新</a> · <a href="/jobs.csv" download>导出 CSV</a></p>
+{{if .Warning}}<p class="error" role="alert">{{.Warning}}</p>{{end}}
+{{with .Savings}}
+<section class="card" aria-labelledby="local-compute">
+  <h2 id="local-compute">近 {{.WindowDays}} 天 · GitHub 托管费用估算</h2>
+  <div class="job-metrics">
+    <div>按标准 Linux 价格折算<strong>USD {{printf "%.3f" .EstimatedUSD}}</strong></div>
+    <div>折算分钟数<strong>{{.Minutes}}</strong></div>
+    <div>计入的本地任务<strong>{{.Jobs}}</strong></div>
+  </div>
+  <p class="muted">按当前仓库的本地任务时长和 GitHub 公开单价估算。实际节省金额取决于套餐额度、本机运行成本和设备性能差异。</p>
+  {{if .Excluded}}<p>有 {{.Excluded}} 个已结束的任务因时间、结果或架构信息缺失或无效而未计入。</p>{{end}}
+  {{if .HistoryAtLimit}}<p class="notice">已达到 {{.HistoryLimit}} 条已核对记录的保留上限，所选时段内较早的任务可能未计入。</p>{{end}}
+  <details class="job-details">
+    <summary>查看估算方法</summary>
+    <p>x64 · {{.X64Minutes}} 分钟 × USD {{printf "%.3f" .X64USDPerMinute}}/分钟<br>arm64 · {{.ARM64Minutes}} 分钟 × USD {{printf "%.3f" .ARM64USDPerMinute}}/分钟</p>
+    <p>仅统计保留记录中已核对执行设备的本地任务，按每次执行时长向上取整到分钟，失败和重试分别计算。云端任务、排队和 VM 准备时间不计入。<a href="https://docs.github.com/en/billing/reference/actions-runner-pricing" target="_blank" rel="noreferrer">查看标准双核 Linux 单价</a></p>
+  </details>
+</section>
+{{end}}
+{{if .Jobs}}
+{{with .Insights}}
+<section class="card" aria-labelledby="slowest">
+  <h2 id="slowest">近 {{$.Savings.WindowDays}} 天 · 各阶段耗时中位数最长的任务</h2>
+  {{if or .LongestWait .LongestSetup .LongestRun}}
+  <div class="job-metrics">
+    <div>创建至开始{{template "timing" .LongestWait}}</div>
+    <div>VM 准备{{template "timing" .LongestSetup}}</div>
+    <div>执行{{template "timing" .LongestRun}}</div>
+  </div>
+  {{end}}
+  <p class="muted">计算中位数和预估剩余时间需要至少 {{.MinimumSamples}} 次工作流名称、任务名称和架构相同的本地成功记录。各阶段时间可能重叠。</p>
+  {{if .PassedOnRetry}}<p>同一次工作流中，失败后紧接着重跑通过的任务有 {{.PassedOnRetry}} 个。</p>{{end}}
+</section>
+{{end}}
+{{end}}
+<p>保留最近 1024 个已核对实际 Runner 的 GitHub job。{{if .LastSync}}最近同步于 {{.LastSync.Local.Format "2006-01-02 15:04:05"}}。{{end}}{{if .Unmatched}}当前有 {{.Unmatched}} 条设备接单记录尚未对应到具体 job。Coordinator 会按已知 job 编号同步，并为近期设备回执查询附近创建的工作流。{{end}}{{if .Conflicts}}有 {{.Conflicts}} 条记录的身份信息冲突，已排除。{{end}}</p>
+{{if .Jobs}}
+<div style="overflow-x:auto"><table class="job-table"><thead><tr><th scope="col">GitHub 任务</th><th scope="col">设备</th><th scope="col">创建至开始</th><th scope="col">VM 准备</th><th scope="col">执行</th><th scope="col">结果</th><th scope="col">VM 回收</th></tr></thead>
+<tbody>{{range .Jobs}}<tr>
+<td><a href="{{.URL}}" target="_blank" rel="noreferrer">{{.Name}} #{{.JobID}}</a><br><small>{{.Workflow}}{{if .Attempt}} · 第 {{.Attempt}} 次运行{{end}}</small></td>
+<td>{{.Device}} · {{.Arch}}{{if and .CPUs .MemoryMiB}}<br><small>{{.CPUs}} vCPU · {{.MemoryMiB}} MiB</small>{{end}}</td>
+<td>{{if .QueueSeconds}}{{.QueueSeconds}} 秒{{else}}—{{end}}</td>
+<td>{{if .PrepSeconds}}{{.PrepSeconds}} 秒{{else}}—{{end}}</td>
+<td>{{if .RunSeconds}}{{.RunSeconds}} 秒{{else if eq .Status "in_progress"}}<div class="job-estimate">
+  {{if .PastMedian}}已达到历史耗时中位数{{else if .EstimatedRemainingSeconds}}预计还需 {{.EstimatedRemainingSeconds}} 秒{{else}}暂无预估{{end}}
+  {{if .EstimateSamples}}<br><small>参考 {{.EstimateSamples}} 次记录</small>{{end}}
+</div>{{else}}—{{end}}</td>
+<td>{{if .Conclusion}}{{.Conclusion}}{{else}}{{.Status}}{{end}}{{if .RetryDetail}}<br><small>失联重试 · {{.RetryDetail}}</small>{{end}}</td>
+<td>{{if .DeletedAt}}已确认 · {{.DeletedAt.Local.Format "01-02 15:04:05"}}{{else}}待回执{{end}}</td>
+</tr>{{end}}</tbody></table></div>
+<p class="muted">创建至开始取自 GitHub，可能包含依赖或审批等待。VM 准备为设备接单至准备启动临时 Runner 的回执间隔。执行时长取自 GitHub job 的开始与结束。可刷新页面更新预估剩余时间。缺少时间戳时留空。</p>
+{{else}}<p>暂无已核对执行设备的任务记录。</p>{{end}}
+{{end}}
+{{define "timing"}}{{with .}}<strong>{{.MedianSeconds}} 秒</strong>{{.Workflow}} / {{.Name}}<small>{{.Arch}} · {{.Samples}} 次记录</small>{{else}}<strong>—</strong><small>历史记录不足</small>{{end}}{{end}}

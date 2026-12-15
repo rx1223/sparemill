@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>SpareMill Runner</title>
+  <options customize="never" allow-external-scripts="no" require-scripts="true"
+           hostArchitectures="arm64,x86_64" rootVolumeOnly="true"/>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+  <installation-check script="checkHardware()"/>
+  <volume-check script="checkRuntime()"><allowed-os-versions><os-version min="14"/></allowed-os-versions></volume-check>
+  <welcome file="Welcome.txt" mime-type="text/plain"/>
+  <license file="License.html" mime-type="text/html"/>
+  <conclusion file="Conclusion.txt" mime-type="text/plain"/>
+  <script><![CDATA[
+    // Never run vendor preinstall/unload scripts over an existing complete
+    // runtime. Runtime health and this user's authorization are checked by Runner.
+    function checkHardware() {
+      if (system.sysctl("kern.hv_support") == 1) return true;
+      my.result.type = "Fatal";
+      my.result.message = "这台 Mac 的 CPU 不支持 Multipass 所需的硬件虚拟化。";
+      return false;
+    }
+    var runtimeDir = "/Library/Application Support/com.canonical.multipass/bin/";
+    var launchDaemon = "/Library/LaunchDaemons/com.canonical.multipassd.plist";
+    function completeRuntime() {
+      return system.files.fileExistsAtPath(runtimeDir + "multipass") &&
+             system.files.fileExistsAtPath(runtimeDir + "multipassd") &&
+             system.files.fileExistsAtPath(launchDaemon);
+    }
+    function checkRuntime() {
+      if (completeRuntime()) return true;
+      // A partial runtime may still be serving VMs. Leave repair and service
+      // restarts to its owner even when its receipts have the bundled version.
+      if (system.files.fileExistsAtPath("/Library/Application Support/com.canonical.multipass") ||
+          system.files.fileExistsAtPath("/usr/local/bin/multipass") ||
+          system.files.fileExistsAtPath(launchDaemon) ||
+          system.files.fileExistsAtPath("/Applications/Multipass.app"))
+        return askForRepair();
+      // Canonical's uninstaller can leave a GUI receipt behind. An older or
+      // equal receipt alone does not indicate a running installation.
+      var names = ["multipass", "multipassd", "multipass_gui"];
+      for (var i = 0; i < names.length; ++i) {
+        var r = my.target.receiptForIdentifier("com.canonical.multipass." + names[i]);
+        if (r && (!r.version || system.compareVersions(r.version, "1.17.2+mac") > 0))
+          return askForRepair();
+      }
+      return true;
+    }
+    function askForRepair() {
+      my.result.type = "Fatal";
+      my.result.message = "检测到现有 Multipass 文件不完整或属于较新版本。请在正在运行的虚拟机结束后，使用相同或更新版本的 Canonical 安装包修复，再打开本安装器。";
+      return false;
+    }
+  ]]></script>
+  <choices-outline>
+    <line choice="multipass-runtime"/>
+    <line choice="sparemill-runner"/>
+  </choices-outline>
+  <choice id="multipass-runtime" title="Multipass" description="提供临时 Ubuntu 虚拟机"
+          enabled="false" selected="!completeRuntime()">
+    <pkg-ref id="com.canonical.multipass.multipass"/>
+    <pkg-ref id="com.canonical.multipass.multipass_gui"/>
+    <pkg-ref id="com.canonical.multipass.multipassd"/>
+  </choice>
+  <choice id="sparemill-runner" title="SpareMill Runner" description="打开程序后即可粘贴公司邀请"
+          enabled="false" selected="true">
+    <pkg-ref id="dev.local-ci.runner.pkg"/>
+  </choice>
+  <pkg-ref id="com.canonical.multipass.multipass">#MultipassCLI.pkg</pkg-ref>
+  <pkg-ref id="com.canonical.multipass.multipass_gui">#MultipassGUI.pkg</pkg-ref>
+  <pkg-ref id="com.canonical.multipass.multipassd">#MultipassDaemon.pkg</pkg-ref>
+  <pkg-ref id="dev.local-ci.runner.pkg">#Runner.pkg</pkg-ref>
+  <pkg-ref id="dev.local-ci.runner.pkg"><must-close><app id="dev.local-ci.runner"/></must-close></pkg-ref>
+</installer-gui-script>

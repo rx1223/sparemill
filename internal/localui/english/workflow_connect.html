@@ -1,0 +1,33 @@
+{{define "content"}}
+<p><a href="/">Back to Coordinator</a>{{if .Selected}} · <a href="/workflows/connect">Choose another workflow</a>{{end}}</p>
+<h1>Connect your CI</h1>
+{{if .Err}}<p class="error" role="alert">{{tr .Err}}</p>{{end}}
+{{if not .Selected}}
+<p>Select a workflow in {{.Catalog.Repository}}, then choose a job for employee devices to run.</p>
+<ul>{{range .Catalog.Files}}<li><a href="/workflows/connect?id={{.ID}}">{{.Name}}</a> · <code>{{.Path}}</code>{{if ne .State "active"}} · Disabled{{end}}</li>{{else}}{{if not .Err}}<li>No workflows to preview on this page.</li>{{end}}{{end}}</ul>
+{{if .Prev}}<a href="/workflows/connect?page={{.Prev}}">Previous page</a>{{end}} {{if .Catalog.More}}<a href="/workflows/connect?page={{.Next}}">Next page</a>{{end}}
+{{else if .Review.ViewURL}}
+<h2>{{.Review.File.Name}}</h2>
+<p><a href="{{.Review.ViewURL}}" target="_blank" rel="noreferrer">{{.Review.File.Path}}</a> · Default branch {{.Review.Branch}}</p>
+{{if ne .Review.File.State "active"}}<p class="notice">This workflow is disabled.</p>{{end}}
+{{if .Err}}
+<form method="post" action="/workflows/connect?id={{.Review.File.ID}}"><label>Paste workflow YAML for local analysis (up to 256 KiB)<textarea name="source" rows="8" style="display:block;width:100%" required></textarea></label><button>Analyze pasted workflow</button></form>
+{{else}}
+{{if .Review.Notice}}<p class="notice">{{tr .Review.Notice}}</p>{{end}}
+<p>Expand a job to see its suggested change. Review its dependencies and branch triggers before running trusted jobs on employee devices. Check the tools used by third-party actions as well.</p>
+{{if .Pasted}}<p class="muted">Line numbers refer to the pasted version. Check the current file on GitHub before committing.</p>{{end}}
+{{$edit:=.Review.EditURL}}
+{{range .Rows}}<details class="card" {{if eq (len $.Rows) 1}}open{{end}}><summary><strong>{{.Key}}</strong>{{if and .Name (ne .Name .Key)}} · {{.Name}}{{end}}</summary>
+{{if .Problem}}<p>{{tr .Problem}}</p><a href="{{$edit}}" target="_blank" rel="noreferrer">Review workflow on GitHub</a>
+{{else}}<p>Current configuration on line {{.Line}}</p><pre>{{.Before}}</pre>
+{{$job:=.}}
+<p>{{if .PinnedArch}}This workflow selects or checks for {{.PinnedArch}}. The suggested line keeps that architecture.{{else}}Use the repository default{{if .Suggested.Arch}} ({{.Suggested.Arch}}){{end}}.{{end}}
+{{if .Suggested.Arch}}{{if .Suggested.Ready}}A device is ready.{{else}}No available device currently meets the resource requirements.{{end}}{{if and .SourceArch (ne .SourceArch .Suggested.Arch)}} The original runner uses {{.SourceArch}}. Check that native dependencies and build outputs support {{.Suggested.Arch}}.{{end}}{{else}} The default architecture is pending. See <a href="/#repo-setup">repository settings</a>.{{end}}</p>
+<pre>{{.Replacement .Suggested.Label}}</pre><button type="button" data-copy-line>Copy suggested line</button><span role="status"></span>
+{{if .Options}}<details><summary>This job needs a specific architecture</summary>
+{{range .Options}}<p><strong>{{.Arch}}</strong> · {{if .Ready}}A device is ready{{else}}No available device currently meets the requirements{{end}}</p>
+<pre>{{$job.Replacement .Label}}</pre><button type="button" class="secondary" data-copy-line>Copy {{.Arch}} line</button><span role="status"></span>{{end}}</details>{{end}}
+<a href="{{$edit}}#L{{.Line}}" target="_blank" rel="noreferrer">Review and edit line {{.Line}} on GitHub</a>
+{{end}}</details>{{end}}
+<script defer src="/workflow-connect.js"></script><p>After merging to the default branch, open <a href="/jobs">Job history</a> to see which device ran the job.</p>
+{{end}}{{end}}{{end}}

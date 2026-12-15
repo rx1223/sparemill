@@ -1,0 +1,183 @@
+{{define "content"}}
+<h1>共享我的电脑</h1>
+{{if .Paired}}<p class="muted">{{.Name}} · 主连接 · {{.URL}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .Confirmation}}<p class="notice" role="status">{{.Confirmation}}</p>{{end}}
+
+{{if .Paired}}
+<section class="card" id="sharing-state" data-phase="{{.Phase}}" data-repair="{{.ShowRepair}}" data-primary="{{range .Connections}}{{if .Selected}}{{.ID}}{{end}}{{end}}">
+  <div id="local-activity">
+    <div class="row"><h2>共享状态</h2><span class="pill">{{.State}}</span></div>
+    {{with .LocalActivity}}
+    <div class="row" style="font-variant-numeric:tabular-nums">
+      <p>本机运行中的 Runner <strong>{{.RunningCount}} / {{.MaxRunners}}</strong></p>
+      {{if eq .Stage "running"}}<p>{{if gt .RunningCount 1}}最长运行时间{{else}}已运行{{end}} <strong role="timer" data-elapsed="{{.ElapsedSeconds}}">{{.ElapsedLabel}}</strong></p>{{end}}
+      {{if .AllocatedCPU}}<p>{{if gt .MaxRunners 1}}虚拟机分配总量{{else}}已分配给虚拟机{{end}} <strong>{{.AllocatedCPU}} vCPU · {{.AllocatedMemoryLabel}}</strong></p>{{end}}
+    </div>
+    {{end}}
+    {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
+  </div>
+  <p id="activity-unavailable" class="muted" role="status" hidden>暂时无法读取本机运行状态，正在重试。</p>
+  {{if .ResumeLabel}}<p role="status">计划于本机时间 <strong>{{.ResumeLabel}}</strong> 恢复接新任务。如当前任务仍在收尾，将在收尾后恢复。</p>{{end}}
+  {{if and (not .Error) .NextAction (ne .NextAction .Message)}}<p class="notice" role="status">{{.NextAction}}</p>{{end}}
+  <div class="row">
+    {{if .CanStart}}<form method="post" action="/start"><button>{{if .ResumeLabel}}立即恢复共享{{else}}开始共享{{end}}</button></form>{{end}}
+    {{if .CanPause}}<form method="post" action="/pause" class="row"><button name="for" value="1h">暂停 1 小时</button><button name="until" value="tomorrow" class="secondary">暂停到明早 9 点</button><button class="secondary">暂停接新任务</button></form>{{end}}
+    {{if .ResumeLabel}}<form method="post" action="/pause"><button class="secondary">取消定时，保持暂停</button></form>{{end}}
+    {{if .Retry}}<form method="post" action="/recover"><button>重试回收</button></form>{{end}}
+    <a href="/">刷新状态</a>
+  </div>
+  {{if .CanPause}}<p class="muted">可以关闭这个页面，Runner 会继续共享。暂停接新任务后，当前任务会正常结束。</p>{{end}}
+</section>
+{{end}}
+
+{{if .Connections}}
+<section class="card" id="connections">
+  <h2>团队连接</h2>
+  <p class="muted">所有团队共用本机的 CPU 和内存上限，调低并发上限不会中断正在运行的任务。切换主连接后，其他已启用的团队仍可接单。</p>
+  <div id="team-list">
+  {{range .Connections}}
+  <article style="overflow-wrap:anywhere">
+    <h3>{{.CoordinatorURL}} {{if .Selected}}<span class="pill">主连接</span>{{end}}</h3>
+    <p>{{.Name}} · {{if .Draining}}清理完成后断开{{else if .Paused}}已暂停{{else}}已启用{{end}}{{if .Busy}} · 任务运行中{{end}}</p>
+    <p class="muted">{{if eq .CoordinatorState "connected"}}已连接{{else if eq .CoordinatorState "unreachable"}}无法连接{{else if eq .CoordinatorState "access_denied"}}授权被拒绝{{else if eq .CoordinatorState "unexpected_response"}}响应异常{{else}}等待检测{{end}}{{if .LastHeartbeat}} · 上次检测 <time datetime="{{.LastHeartbeat}}">{{.LastHeartbeat}}</time>{{end}}</p>
+    {{if and (not .Selected) .ConnectionHint}}<p class="notice">{{.ConnectionHint}}</p>{{end}}
+    {{if not .Draining}}
+    <form method="post" action="/connection">
+      <input type="hidden" name="id" value="{{.ID}}">
+      {{if not .Selected}}<button name="action" value="switch">设为主连接</button>{{end}}
+      {{if .Paused}}<button name="action" value="resume">恢复此团队</button>{{else}}<button class="secondary" name="action" value="pause">暂停此团队</button>{{end}}
+    </form>
+    <details><summary>断开团队连接…</summary>
+      <form method="post" action="/connection">
+        <input type="hidden" name="id" value="{{.ID}}">
+        <p>当前任务和清理工作完成后才会断开。重新连接需要新的团队邀请。管理员可以在管理端撤销设备授权。</p>
+        <label><input type="checkbox" required> 移除本机与 {{.CoordinatorURL}} 的配对</label>
+        <button class="secondary" name="action" value="disconnect">确认断开</button>
+      </form>
+    </details>
+    {{end}}
+    <hr>
+  </article>
+  {{end}}
+  </div>
+  <details id="add-team"><summary>添加管理端</summary>
+    {{if .ResumeLabel}}<p>添加团队前请先取消定时恢复。</p>
+    {{else if or .CanPair .CanPause}}
+    <form method="post" action="/pair" id="team-add">
+      <input type="hidden" name="add" value="true">
+      <label>新团队邀请<input name="code" type="password" autocomplete="off" required spellcheck="false" aria-describedby="add-preview" placeholder="粘贴团队管理员发来的整行邀请"></label>
+      <button type="button" class="secondary" id="paste-add" hidden>从剪贴板粘贴邀请</button>
+      <span id="add-preview" role="status"></span>
+      <details><summary>设备名称或单独收到的配对码</summary>
+        <label>设备名称<input name="name" value="{{.Name}}" maxlength="100"></label>
+        <label>只有配对码时填写管理端地址<input name="url" type="url" placeholder="https://ci.example.ts.net"></label>
+      </details>
+      <p>保留全部现有配对。{{if .CanPause}}配对完成后，新团队可以立即派发任务。{{end}}</p>
+      <button>添加管理端</button>
+    </form>
+    {{else}}<p>请等清理完成后再添加团队。</p>{{end}}
+  </details>
+</section>
+{{end}}
+
+{{if .CanPair}}
+{{if .Paired}}<details class="card" id="repair-device" {{if .ShowRepair}}open{{end}}><summary>重新配对主连接</summary><p>这里的新邀请会替换与 {{.URL}} 的配对。如需保留两份配对，请使用「添加管理端」。</p>{{else}}<section class="card"><h2>加入团队</h2>
+  <p>请先连接公司内网或 VPN，再粘贴管理员发来的整行邀请。</p>{{end}}
+  <form method="post" action="/pair" id="team-pair">
+    {{range .Connections}}{{if .Selected}}<input type="hidden" name="connection_id" value="{{.ID}}">{{end}}{{else}}<input type="hidden" name="add" value="true">{{end}}
+    <label>团队邀请<input name="code" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴管理员发来的地址和配对码" required aria-describedby="invite-preview"></label>
+    <button type="button" class="secondary" id="paste-invite" hidden>从剪贴板粘贴邀请</button>
+    <span id="invite-preview" role="status"></span>
+    <details>
+      <summary>可选设置 · 设备名称或旧版配对码</summary>
+      <label>设备名称<input name="name" value="{{.Name}}" maxlength="100" placeholder="使用本机名称"></label>
+      <label>Coordinator 地址<input name="url" type="url" value="{{.URL}}" placeholder="https://ci.example.ts.net"></label>
+      <p class="muted">如果管理员分开发送了地址和配对码，在此填写地址，在上方「团队邀请」中填写配对码。</p>
+    </details>
+    {{if .Paired}}<button>使用新配对码连接</button>{{else}}
+    {{if .CapacityKnown}}<p class="muted">已为你保留 {{.ReserveCPUs}} 个逻辑 CPU 和 {{printf "%.1f" .ReserveGiB}} GiB 内存，可在「资源设置」中调整。</p>{{end}}
+    <div class="row">
+      <button class="secondary" type="submit">仅配对</button>
+      <button type="submit" name="share" value="start">配对并开始共享</button>
+    </div>
+    {{end}}
+  </form>
+{{if .Paired}}</details>{{else}}</section>{{end}}
+{{end}}
+
+{{if .Idle}}
+{{$needsSetup := or (eq .MultipassState "missing") (eq .MultipassState "unavailable") (eq .MultipassState "access_denied")}}
+{{if $needsSetup}}<section class="card" aria-label="运行环境">{{else}}<details class="card"><summary>运行环境{{if eq .MultipassState "ready"}} · 已就绪{{end}}</summary>{{end}}
+  {{if eq .MultipassState "missing"}}
+  <h2>准备这台电脑的运行环境</h2>
+  <p>Multipass 用来创建运行任务的临时电脑。{{if not .Paired}}你可以先选择「仅配对」，环境就绪后再开始共享。{{end}}</p>
+  {{if .MacOS}}
+  <p><a href="https://canonical.com/multipass/download/macos" target="_blank" rel="noreferrer">下载 macOS 安装包</a>，双击下载的 .pkg 文件，按照系统提示完成安装。</p>
+  {{else}}
+  <p><a href="https://snapcraft.io/multipass" target="_blank" rel="noreferrer">打开 Multipass 的 Snap Store 安装页</a>。支持 Snap 的桌面可以从软件商店安装。</p>
+  {{end}}
+  {{else if eq .MultipassState "access_denied"}}
+  <h2>当前账号无权使用 Multipass</h2>
+  <p>请让管理员为日常使用 Runner 的这个账号授权 Multipass。授权后点击「重新检测」。</p>
+  {{else if eq .MultipassState "unavailable"}}
+  <h2>已安装 Multipass，服务暂不可用</h2>
+  <p>请让 IT 确认 Multipass 服务已启动，并允许当前登录账号使用。完成后点击「重新检测」。</p>
+  {{else if eq .MultipassState "ready"}}
+  <p>上次检测已就绪，开始共享时会自动复查。</p>
+  {{else}}
+  <p>已找到 Multipass。可以先检测运行环境，也可以在开始共享时自动检测。</p>
+  {{end}}
+  <form method="post" action="/check-runtime"><button class="secondary">{{if eq .MultipassState "unchecked"}}检测运行环境{{else}}重新检测{{end}}</button></form>
+{{if $needsSetup}}</section>{{else}}</details>{{end}}
+{{end}}
+
+<details class="card" id="runner-resources">
+  <summary>资源设置{{if and .Paired .CapacityKnown}} · 保留 {{.ReserveCPUs}} 个 CPU 和 {{printf "%.1f" .ReserveGiB}} GiB 内存{{end}}</summary>
+  {{if .CapacityKnown}}
+  <p>这台电脑共有 {{.CPUs}} 个逻辑 CPU 和约 {{printf "%.1f" .TotalGiB}} GiB 内存。按当前设置及可用内存，可提供 {{.OfferCPUs}} 个 vCPU 和约 {{printf "%.1f" .OfferGiB}} GiB 内存。</p>
+  <form method="post" action="/settings">
+    <div class="row">
+      <label>保留 CPU 数<input name="cpus" type="number" min="0" max="{{.CPUs}}" value="{{.ReserveCPUs}}" required></label>
+      <label>保留内存（GiB）<input name="memoryGiB" type="number" min="0" max="{{.TotalGiB}}" value="{{.ReserveGiB}}" step="any" required></label>
+    </div>
+    <p class="muted">预留越多，留给测试的空间越少。例如，填写 8 会为本机保留 8 GiB 内存。程序还会为虚拟化额外预留内存。</p>
+    <label><input type="checkbox" name="onlyOnAC" {{if .OnlyOnAC}}checked{{end}}> 仅接通电源时接新任务</label>
+    <input type="hidden" name="onlyOnAC" value="off">
+    <p class="muted">开始新任务前会检查 VM 存储卷是否有足够空间。切换电源时，已运行的任务会继续完成。</p>
+    <label>本机所有团队共用的并发虚拟机上限（1–4）<input type="number" name="max_runners" min="1" max="4" value="{{.MaxRunners}}" required></label>
+    <label><input type="checkbox" name="idleOnly" {{if .IdleOnly}}checked{{end}}> 仅在电脑连续空闲 15 分钟后接新任务</label>
+    <input type="hidden" name="idleOnly" value="off">
+    <p class="muted">{{if .MacOS}}空闲时长按最近一次键盘或鼠标等输入活动计算。{{else}}空闲时长从本机图形桌面向系统报告空闲时开始计算。{{end}}</p>
+    <div class="row">
+      <label>接单时段<select id="schedule-days" name="scheduleDays" aria-controls="schedule-hours">
+        <option value="off" {{if not .Window.Days}}selected{{end}}>全天</option>
+        <option value="daily" {{if eq .Window.Days "daily"}}selected{{end}}>每天指定时段</option>
+        <option value="weekdays" {{if eq .Window.Days "weekdays"}}selected{{end}}>周一至周五指定时段</option>
+      </select></label>
+      <div id="schedule-hours"><div class="row">
+        <label>开始（本机时间）<input type="time" name="scheduleStart" value="{{.Window.Start}}"></label>
+        <label>结束（本机时间）<input type="time" name="scheduleEnd" value="{{.Window.End}}"></label>
+      </div></div>
+    </div>
+    <p class="muted">跨午夜的时段按开始日计算。当前任务会按原规格完成，下一次接单会检查新的预留量、时段和空闲条件。</p>
+    <button class="secondary">保存资源设置</button>
+  </form>
+  {{else}}<p class="error">暂时无法读取本机容量。请刷新页面，或联系 IT 检查主机是否支持 macOS 或 Linux 版本。</p>{{end}}
+</details>
+
+<details class="card" id="runner-diagnostics">
+  <summary>给 IT 的诊断信息</summary>
+  <p>可复制本机的配对、连接及资源检测结果给管理员。诊断中不包含设备名称、网络地址、邀请码或令牌。</p>
+  <pre id="diagnostics-content" tabindex="0">{{.DiagnosticJSON}}</pre>
+  <button id="copy-diagnostics" type="button" class="secondary">复制诊断信息</button>
+  <span id="diagnostics-copy-result" role="status"></span>
+</details>
+<script defer src="/runner-diagnostics.js"></script>
+
+<p><a href="/updates">软件更新</a></p>
+<details class="card"><summary>退出程序</summary><form method="post" action="/quit">
+  <p class="muted">关闭面板后，Runner 会继续在后台运行。退出 Runner 会中断当前任务。</p>
+  <button class="secondary">退出 Runner 程序</button>
+</form></details>
+{{end}}

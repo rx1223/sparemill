@@ -1,0 +1,69 @@
+package protocol
+
+type Lease struct {
+	Docker        bool   `json:"docker,omitempty"`
+	Repository    string `json:"-"` // Coordinator-local attribution only.
+	ID            string `json:"id"`
+	RunnerID      int64  `json:"runner_id,omitempty"`
+	CPUs          int    `json:"cpus"`
+	MemoryMiB     int    `json:"memory_mib"`
+	JITConfig     string `json:"jit_config"`
+	RunnerVersion string `json:"runner_version"`
+	RunnerSHA256  string `json:"runner_sha256"`
+}
+
+const MaxSlots = 4
+
+type Offer struct {
+	MaxRunners int    `json:"max_runners,omitempty"`
+	Docker     bool   `json:"docker,omitempty"`
+	CPUs       int    `json:"cpus"`
+	MemoryMiB  int    `json:"memory_mib"`
+	Arch       string `json:"arch"`
+}
+
+type PairRequest struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+type Credential struct {
+	Token string `json:"token"`
+}
+
+// Heartbeat describes this device's ability to start new work right now.
+// States and lifecycle stages contain no GitHub credentials or workflow output.
+type Heartbeat struct {
+	Offer
+	State         string `json:"state"`
+	CapacityKnown bool   `json:"capacity_known"`
+}
+
+const (
+	WaitingForPower    = "waiting_for_power"
+	WaitingForDisk     = "waiting_for_disk"
+	WaitingForIdle     = "waiting_for_idle"
+	WaitingForSchedule = "waiting_for_schedule"
+)
+
+// AdmissionBlocked means the employee enabled sharing but a host condition prevents new work.
+func AdmissionBlocked(state string) bool {
+	switch state {
+	case WaitingForDisk, WaitingForPower, WaitingForIdle, WaitingForSchedule:
+		return true
+	}
+	return false
+}
+
+type Progress struct {
+	LeaseID string `json:"lease_id"`
+	Stage   string `json:"stage"`
+}
+
+const (
+	Accepted          = "accepted"
+	VMCreated         = "vm_created"
+	RunnerStarting    = "runner_starting"
+	RunnerInterrupted = "runner_interrupted"
+	VMDeleted         = "vm_deleted"
+)

@@ -1,0 +1,33 @@
+{{define "content"}}
+<p><a href="/">返回 Coordinator</a>{{if .Selected}} · <a href="/workflows/connect">选择其他工作流</a>{{end}}</p>
+<h1>接入自己的 CI</h1>
+{{if .Err}}<p class="error" role="alert">{{.Err}}</p>{{end}}
+{{if not .Selected}}
+<p>选择 {{.Catalog.Repository}} 中的工作流，再选择要交给员工设备执行的 job。</p>
+<ul>{{range .Catalog.Files}}<li><a href="/workflows/connect?id={{.ID}}">{{.Name}}</a> · <code>{{.Path}}</code>{{if ne .State "active"}} · 未启用{{end}}</li>{{else}}{{if not .Err}}<li>此页没有可分析的工作流。</li>{{end}}{{end}}</ul>
+{{if .Prev}}<a href="/workflows/connect?page={{.Prev}}">上一页</a>{{end}} {{if .Catalog.More}}<a href="/workflows/connect?page={{.Next}}">下一页</a>{{end}}
+{{else if .Review.ViewURL}}
+<h2>{{.Review.File.Name}}</h2>
+<p><a href="{{.Review.ViewURL}}" target="_blank" rel="noreferrer">{{.Review.File.Path}}</a> · 默认分支 {{.Review.Branch}}</p>
+{{if ne .Review.File.State "active"}}<p class="notice">此工作流当前未启用。</p>{{end}}
+{{if .Err}}
+<form method="post" action="/workflows/connect?id={{.Review.File.ID}}"><label>在本机分析工作流 YAML（最多 256 KiB）<textarea name="source" rows="8" style="display:block;width:100%" required></textarea></label><button>分析粘贴的工作流</button></form>
+{{else}}
+{{if .Review.Notice}}<p class="notice">{{.Review.Notice}}</p>{{end}}
+<p>展开一个 job 查看建议。请核对任务依赖和触发分支，只将可信任务放入员工设备池。第三方 Action 的内部依赖也需自行核对。</p>
+{{if .Pasted}}<p class="muted">以下行号来自粘贴的版本，提交前请与 GitHub 文件核对。</p>{{end}}
+{{$edit:=.Review.EditURL}}
+{{range .Rows}}<details class="card" {{if eq (len $.Rows) 1}}open{{end}}><summary><strong>{{.Key}}</strong>{{if and .Name (ne .Name .Key)}} · {{.Name}}{{end}}</summary>
+{{if .Problem}}<p>{{.Problem}}</p><a href="{{$edit}}" target="_blank" rel="noreferrer">在 GitHub 审阅工作流配置</a>
+{{else}}<p>第 {{.Line}} 行当前配置</p><pre>{{.Before}}</pre>
+{{$job:=.}}
+<p>{{if .PinnedArch}}原工作流选择或检查了 {{.PinnedArch}}，建议保留该架构。{{else}}建议使用仓库默认架构{{if .Suggested.Arch}}（{{.Suggested.Arch}}）{{end}}。{{end}}
+{{if .Suggested.Arch}}{{if .Suggested.Ready}}有在线设备可接单。{{else}}当前没有满足资源要求的可用设备。{{end}}{{if and .SourceArch (ne .SourceArch .Suggested.Arch)}}原运行环境是 {{.SourceArch}}，请确认原生依赖和构建产物支持 {{.Suggested.Arch}}。{{end}}{{else}}默认架构待确定，请在 <a href="/#repo-setup">仓库设置</a> 查看。{{end}}</p>
+<pre>{{.Replacement .Suggested.Label}}</pre><button type="button" data-copy-line>复制建议行</button><span role="status"></span>
+{{if .Options}}<details><summary>任务需要指定架构</summary>
+{{range .Options}}<p><strong>{{.Arch}}</strong> · {{if .Ready}}有在线设备可接单{{else}}当前没有满足资源要求的可用设备{{end}}</p>
+<pre>{{$job.Replacement .Label}}</pre><button type="button" class="secondary" data-copy-line>复制 {{.Arch}} 替换行</button><span role="status"></span>{{end}}</details>{{end}}
+<a href="{{$edit}}#L{{.Line}}" target="_blank" rel="noreferrer">在 GitHub 审阅并编辑第 {{.Line}} 行</a>
+{{end}}</details>{{end}}
+<script defer src="/workflow-connect.js"></script><p>提交或合并到默认分支后，可在<a href="/jobs">任务记录</a>查看实际执行设备。</p>
+{{end}}{{end}}{{end}}

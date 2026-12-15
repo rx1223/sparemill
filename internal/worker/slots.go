@@ -1,0 +1,348 @@
+package worker
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/rx1223/sparemill/internal/protocol"
+	"github.com/rx1223/sparemill/internal/store"
+)
+
+// The first slot keeps the original journal path. Always recover all possible
+// slots, even when a user lowered the limit before a host restart.
+func slotDir(root string, n int) string {
+	if n == 0 {
+		return root
+	}
+	return filepath.Join(root, fmt.Sprintf("vm-slot-%d", n+1))
+}
+
+func hasJournal(dir string) bool {
+	_, err := os.Lstat((multipass{dir: dir}).journal())
+	return !errors.Is(err, os.ErrNotExist)
+}
+
+// Recover needs no runtime on a fresh installation or to resend a receipt.
+func Recover(ctx context.Context, stateDir string, c Client) error {
+	if stateDir == "" {
+		return errors.New("Runner 状态目录不能为空")
+	}
+	hasVM := false
+	for n := range protocol.MaxSlots {
+		hasVM = hasVM || hasJournal(slotDir(stateDir, n))
+	}
+	if !hasVM && !HasPendingReceipt(stateDir) {
+		return nil
+	}
+	lock, err := hostLock()
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	path := ""
+	if hasVM {
+		path, err = binary()
+		if err != nil {
+			return err
+		}
+	}
+	return recoverSlots(ctx, stateDir, c, path)
+}
+
+// Caller holds the process-wide host lock.
+func recoverSlots(ctx context.Context, stateDir string, c Client, path string) error {
+	var failures error
+	for n := range protocol.MaxSlots {
+		m := multipass{path, slotDir(stateDir, n)}
+		// A paused device keeps unacknowledged receipts for the next connection.
+		cleanupErr, _ := reconcile(ctx, c, m)
+		failures = errors.Join(failures, cleanupErr)
+	}
+	return failures
+}
+
+// Never overwrite a previous intent or a pending purge receipt. Distinguish
+// an unreachable coordinator from a VM which could still be running.
+func reconcile(ctx context.Context, c Client, m multipass) (cleanupErr, reportErr error) {
+	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
+	defer cancel()
+	id, err := m.cleanup(ctx)
+	if err != nil {
+		return err, nil
+	}
+	return nil, errors.Join(sendReceipt(ctx, c, m.dir), finish(ctx, c, id))
+}
+
+type slotCheck func(context.Context, Resources, int) Status
+
+type vmSlot struct {
+	lease  string
+	status Status
+}
+
+// Only the dispatch loop offers capacity and reserves slots. VM execution,
+// renewals and cleanup are independent. A reservation includes pending launches
+// and cleanup, so two teams never receive the same slice of host capacity.
+type slotSet struct {
+	cfg       Config
+	client    Client
+	bin, arch string
+	check     slotCheck
+	report    func(Status)
+
+	mu    sync.Mutex
+	slots [protocol.MaxSlots]vmSlot
+	offer Status
+	wake  chan struct{}
+	tasks sync.WaitGroup
+}
+
+func (p *slotSet) usageLocked(exclude int) Status {
+	var total Status
+	for n, s := range p.slots {
+		if n == exclude || s.lease == "" {
+			continue
+		}
+		a := s.status
+		total.ActiveVMs++
+		total.AllocatedCPUs += a.AllocatedCPUs
+		total.AllocatedMemoryMiB += a.AllocatedMemoryMiB
+		if !a.RunnerStartedAt.IsZero() {
+			total.RunningCount++
+			if total.RunnerStartedAt.IsZero() || a.RunnerStartedAt.Before(total.RunnerStartedAt) {
+				total.RunnerStartedAt = a.RunnerStartedAt
+				total.State, total.Message = a.State, a.Message
+			}
+		} else if total.State == "" || total.State == "cleanup" {
+			total.State, total.Message = a.State, a.Message
+		}
+	}
+	return total
+}
+
+func (p *slotSet) publishLocked() {
+	s := p.usageLocked(-1)
+	if s.ActiveVMs == 0 {
+		s = p.offer
+	}
+	s.OfferState = p.offer.State
+	p.report(s)
+}
+
+func (p *slotSet) availability(status Status) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.offer = status
+	p.publishLocked()
+}
+
+func (p *slotSet) occupancy(exclude int) Status {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.usageLocked(exclude)
+}
+
+func (p *slotSet) instance(n int) multipass {
+	return multipass{p.bin, slotDir(p.cfg.StateDir, n)}
+}
+
+func (p *slotSet) owns(name string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for n, s := range p.slots {
+		if s.lease == "" {
+			continue
+		}
+		var i intent
+		if store.Load(p.instance(n).journal(), &i) == nil && i.Name == name && i.Lease == s.lease && vmMarker.MatchString(i.Marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *slotSet) stopping(ctx context.Context) bool {
+	select {
+	case <-ctx.Done():
+		return true
+	case <-p.cfg.Drain:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *slotSet) claim(ctx context.Context, m multipass) (*protocol.Lease, error) {
+	resources := p.cfg.Resources()
+	used := p.occupancy(-1)
+	logical, total, available, err := Capacity()
+	if err != nil {
+		return nil, err
+	}
+	cpu, memory := Remaining(logical, total, available, resources, used)
+	if cpu < 1 || memory < 512 {
+		p.availability(Status{State: "waiting_for_capacity", Message: "可共享资源不足，正在等待空闲容量"})
+		return nil, nil
+	}
+	if err := m.checkInventory(ctx, p.owns); err != nil {
+		return nil, err
+	}
+	if block := p.check(ctx, resources, used.ActiveVMs); block.State != "" {
+		p.availability(block)
+		return nil, nil
+	}
+	if p.cfg.Resources() != resources || p.stopping(ctx) {
+		return nil, nil
+	}
+	p.availability(Status{State: "waiting", Message: fmt.Sprintf("等待任务，可提供 %d 个逻辑 CPU 和 %d MiB 内存", cpu, memory)})
+	claimCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	lease, err := p.client.Claim(claimCtx, cpu, memory, p.arch)
+	cancel()
+	if err != nil || lease == nil {
+		return nil, err
+	}
+	reportProgress(ctx, p.client, lease.ID, protocol.Accepted)
+	if err = validateLease(lease, cpu, memory); err != nil || p.stopping(ctx) {
+		return nil, errors.Join(err, finish(context.Background(), p.client, lease.ID))
+	}
+	return lease, nil
+}
+
+func (p *slotSet) reserve(n int, lease *protocol.Lease) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.offer = Status{State: "connecting", Message: "正在按新设置检查接单条件"}
+	p.slots[n] = vmSlot{lease: lease.ID, status: Status{State: "working", Message: "正在创建全新的 Ubuntu 24.04 VM", AllocatedCPUs: lease.CPUs, AllocatedMemoryMiB: lease.MemoryMiB}}
+	p.publishLocked()
+}
+
+func (p *slotSet) execute(ctx context.Context, n int, lease *protocol.Lease) error {
+	update := func(s Status) {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.slots[n].status = s
+		p.publishLocked()
+	}
+	// The claim and first renewal can take seconds. Recheck the current
+	// employee policy immediately before journaling and launching a guest.
+	var block Status
+	m := p.instance(n)
+	err := runLease(ctx, p.client, m, p.arch, lease, update, func(ctx context.Context) bool {
+		resources := p.cfg.Resources()
+		used := p.occupancy(n)
+		block = p.check(ctx, resources, used.ActiveVMs)
+		if block.State == "" {
+			logical, total, available, err := Capacity()
+			cpu, mem := Remaining(logical, total, available, resources, used)
+			if err != nil || lease.CPUs > cpu || lease.MemoryMiB > mem {
+				block = Status{State: "waiting_for_capacity", Message: "当前可共享资源不足以启动这项任务，正在等待下一次接单。"}
+			}
+		}
+		if resources != p.cfg.Resources() {
+			block = Status{State: "connecting", Message: "正在按新设置检查接单条件"}
+		}
+		return block.State == "" && !p.stopping(ctx)
+	})
+	update(Status{State: "cleanup", Message: "正在回收临时 VM", AllocatedCPUs: lease.CPUs, AllocatedMemoryMiB: lease.MemoryMiB})
+	cleanCtx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+	defer cancel()
+	if _, cleanupErr := m.cleanup(cleanCtx); cleanupErr != nil {
+		err = errors.Join(err, cleanupErr)
+	} else {
+		err = errors.Join(err, sendReceipt(cleanCtx, p.client, m.dir), finish(cleanCtx, p.client, lease.ID))
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.slots[n] = vmSlot{}
+	p.offer = Status{State: "connecting", Message: "正在按新设置检查接单条件"}
+	if err != nil {
+		p.offer = Status{State: "error", Message: err.Error()}
+	} else if block.State != "" {
+		p.offer = block
+	}
+	p.publishLocked()
+	return err
+}
+
+// The dispatcher is the only writer that can make a free slot busy. A slot
+// finishing during this sweep wakes the loop for another pass.
+func (p *slotSet) next(ctx context.Context) (int, error) {
+	first := -1
+	var failures error
+	for n := range p.slots {
+		p.mu.Lock()
+		busy := p.slots[n].lease != ""
+		p.mu.Unlock()
+		if busy {
+			continue
+		}
+		m := p.instance(n)
+		if hasJournal(m.dir) || pendingReceipt(m.dir) {
+			cleanupErr, reportErr := reconcile(ctx, p.client, m)
+			failures = errors.Join(failures, cleanupErr, reportErr)
+		}
+		if first < 0 {
+			first = n
+		}
+	}
+	return first, failures
+}
+
+func runSlots(ctx context.Context, cfg Config, c Client, path, arch string, report func(Status), check slotCheck) (runErr error) {
+	p := slotSet{cfg: cfg, client: c, bin: path, arch: arch, report: report, check: check, wake: make(chan struct{}, 1)}
+	defer func() {
+		// Hold the host lock until every teardown finishes. An unconfirmed
+		// purge must block replacing the pairing even on a graceful pause.
+		p.tasks.Wait()
+		for n := range protocol.MaxSlots {
+			if hasJournal(slotDir(cfg.StateDir, n)) {
+				runErr = errors.New("上一台 VM 的回收记录仍存在")
+				return
+			}
+		}
+	}()
+	for {
+		if p.stopping(ctx) {
+			return nil
+		}
+		n, err := p.next(ctx)
+		if err == nil && n >= 0 && p.occupancy(-1).ActiveVMs < cfg.Resources().Limit() {
+			m := p.instance(n)
+			if err = os.MkdirAll(m.dir, 0700); err == nil {
+				var lease *protocol.Lease
+				lease, err = p.claim(ctx, m)
+				if lease != nil {
+					p.reserve(n, lease)
+					p.tasks.Add(1)
+					go func() {
+						defer p.tasks.Done()
+						if p.execute(ctx, n, lease) == nil {
+							select {
+							case p.wake <- struct{}{}:
+							default:
+							}
+						}
+					}()
+					continue
+				}
+			}
+		}
+		if err != nil {
+			p.availability(Status{State: "error", Message: err.Error()})
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-cfg.Drain:
+			return nil
+		case <-cfg.ResourcesChanged:
+		case <-p.wake:
+		case <-time.After(12 * time.Second):
+		}
+	}
+}

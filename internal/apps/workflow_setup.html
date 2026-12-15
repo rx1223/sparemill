@@ -1,0 +1,28 @@
+{{define "content"}}
+<p><a href="/#smoke-test">返回 Coordinator</a></p>
+<h1>验收工作流</h1>
+<p>{{.Repository}}{{if .Branch}} · 默认分支 <code>{{.Branch}}</code>{{end}}</p>
+{{if .Err}}
+<p class="error" role="alert">暂时无法检查工作流。{{.Err}}</p>
+<p>请确认仓库启用了 GitHub Actions，并在<a href="/#repo-setup">仓库设置</a>中检查令牌的 Actions 读取权限。</p>
+{{else if eq .Status "ready"}}
+<p class="notice">GitHub 已识别并启用余力验收工作流。</p>
+<p>确认员工设备已开始共享，然后<a href="/#smoke-test">返回运行验收测试</a>。派发真实测试需要令牌拥有 Actions 读写权限。</p>
+<p><a href="{{.FileURL}}" target="_blank" rel="noreferrer">在 GitHub 查看工作流文件</a></p>
+{{else if eq .Status "missing"}}
+<p>GitHub Actions 尚未识别 <code>.github/workflows/smoke.yml</code>。请使用有权提交工作流的 GitHub 账号操作。</p>
+<ol><li><a href="{{.FileURL}}" target="_blank" rel="noreferrer">检查目标路径</a>。如果已有文件，先核对内容及仓库的 Actions 设置。</li>
+<li>路径为空时，<a href="{{.NewFileURL}}" target="_blank" rel="noreferrer">在 GitHub 打开预填的工作流</a>。核对文件路径和内容，点击 <b>Commit changes</b>。若分支受保护，请创建并合并 PR 到 <code>{{.Branch}}</code>。</li>
+<li>回到本页，点击<a href="/smoke/setup">重新检查</a>。</li></ol>
+{{else if eq .Status "disabled"}}
+<p>GitHub 已识别工作流，但当前未启用。请在<a href="{{.ActionsURL}}" target="_blank" rel="noreferrer">工作流页面</a>启用后<a href="/smoke/setup">重新检查</a>。</p>
+{{else}}
+<p>GitHub 返回的工作流与余力模板不符。请先<a href="{{.FileURL}}" target="_blank" rel="noreferrer">查看现有文件</a>，与下面的模板核对；需要更新时，让仓库维护者提交并<a href="/smoke/setup">重新检查</a>。</p>
+{{end}}
+{{if .Err}}<p><a href="/smoke/setup">重新检查</a></p>{{end}}
+<details class="card"><summary>查看或复制完整模板</summary>
+<p>如果 GitHub 编辑器没有带入内容，可复制以下 YAML，或<a href="/smoke/workflow.yml" download="smoke.yml">下载 smoke.yml</a>。</p>
+<pre id="workflow-yaml">{{.Template}}</pre><button class="secondary" type="button" id="copy-workflow">复制 YAML</button> <span id="copy-workflow-result" role="status"></span>
+</details>
+<script defer src="/coordinator-invite.js"></script>
+{{end}}
