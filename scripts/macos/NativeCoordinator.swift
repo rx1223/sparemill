@@ -383,6 +383,8 @@ private struct JobInsightsPanel: View {
 private struct WorkflowOptions: View {
     @ObservedObject var model: NativePanelModel
     @Binding var hosted: Bool
+    @Binding var smart: Bool
+    @State private var matrixExample = false
     @Binding var docker: Bool
     @State private var selected = "npm"
     @State private var copied = ""
@@ -411,8 +413,43 @@ private struct WorkflowOptions: View {
         }
     }
 
+    private var smartSection: some View {
+        Section(model.t("Smart Fallback", "智能兜底")) {
+            Toggle(model.t("Run locally when ready, otherwise use GitHub-hosted Linux", "本地 Runner 未就绪时改用 GitHub 托管 Linux"), isOn: $smart)
+            Text(model.t("Each routing job runs on ubuntu-latest. If Coordinator is offline, a PR is ineligible or no local runner is ready in time, the test runs there too. Both can use paid GitHub minutes.",
+                         "每次路由都在 ubuntu-latest 上执行。如果管理端离线、PR 不符合接单条件或本地 Runner 未能按时就绪，测试也会在 GitHub 上运行。两者都可能消耗付费分钟。"))
+                .font(.callout).foregroundStyle(.secondary)
+            if smart {
+                Text(model.t("Grant the GitHub App or token read/write access to Commit statuses and read access to Contents on this private repository. No Variables access is needed. Verify and save, then update your workflow.",
+                             "请为私库的 GitHub App 或令牌授予 Commit statuses 读写和 Contents 只读权限，无需 Variables 权限。验证并保存后，请修改工作流。"))
+                Picker(model.t("Workflow example", "工作流示例"), selection: $matrixExample) {
+                    Text(model.t("Single job", "单个任务")).tag(false)
+                    Text(model.t("Eight-job matrix", "8 分片矩阵")).tag(true)
+                }.pickerStyle(.segmented)
+                Text(model.t("Merge route into jobs. Keep your existing job name, steps, dependencies, PR restrictions and branch filters. The default wait is 120 seconds.",
+                             "将 route 合并到 jobs 中，保留现有任务名称、步骤、依赖、PR 限制和分支筛选条件。默认等待 120 秒。"))
+                    .font(.callout).foregroundStyle(.secondary)
+                Text(model.t("Give each job or fully parallel matrix its own route. For multiple routes, set a unique key for each. Add the job’s existing dependencies to route too. Avoid delayed approvals and max-parallel. Reruns use GitHub.",
+                             "每个任务或完全并行的矩阵单独使用一个路由。多个路由应分别设置不同的 key。请给路由也加上原任务的依赖，避免等待审批或设置 max-parallel。重跑将使用 GitHub 托管。"))
+                    .font(.callout).foregroundStyle(.secondary)
+                if matrixExample {
+                    Text(model.t("Set slots to the matrix size (1–16) and keep your strategy.",
+                                 "将 slots 设为矩阵的分片数（1–16），保留现有 strategy。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                snippet(model.status.value(matrixExample ? "smart_fallback_matrix_yaml" : "smart_fallback_yaml"), model.t("Copy workflow example", "复制工作流示例"))
+            }
+            if smart || model.status.flag("smart_fallback") {
+                Text(model.t("To run locally again, remove route and its dependency and restore runs-on: sparemill. Turning off this switch alone leaves routed jobs on GitHub.",
+                             "如需恢复纯本地运行，请移除 route 任务和对应依赖，改回 runs-on: sparemill。仅关闭此开关会让使用路由的任务走 GitHub 托管。"))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        }
+    }
+
     var body: some View {
-        Section(model.t("GitHub-hosted fallback", "GitHub 托管兜底")) {
+        smartSection
+        Section(model.t("GitHub-hosted fallback via repository variable", "通过仓库变量启用 GitHub 托管兜底")) {
             Toggle(model.t("Use GitHub-hosted Linux when this pool has no capacity", "本池无可用容量时使用 GitHub 托管 Linux"), isOn: $hosted)
             if routing.flag("enabled") {
                 LabeledContent(model.t("Last synced destination", "上次同步去向"), value: target)
@@ -1031,7 +1068,7 @@ private func contentsReadLabel(_ model: NativePanelModel) -> String {
             "允许预览工作流并核实非默认分支的提交（Contents 只读）")
 }
 
-private func tokenURL(_ repository: [String], write: Bool, workflowRead: Bool, variables: Bool = false) -> String {
+private func tokenURL(_ repository: [String], write: Bool, workflowRead: Bool, variables: Bool = false, smart: Bool = false) -> String {
     guard repository.count == 2 else { return "" }
     var components = URLComponents(string: "https://github.com/settings/personal-access-tokens/new")
     var items = [URLQueryItem(name:"name",value:String(("SpareMill - "+repository[1]).prefix(40))),
@@ -1039,7 +1076,8 @@ private func tokenURL(_ repository: [String], write: Bool, workflowRead: Bool, v
                  URLQueryItem(name:"administration",value:"write"),
                  URLQueryItem(name:"actions",value:write ? "write" : "read")]
     if variables { items.append(.init(name: "actions_variables", value: "write")) }
-    if workflowRead { items.append(.init(name: "contents", value: "read")) }
+    if smart { items.append(.init(name: "statuses", value: "write")) }
+    if workflowRead || smart { items.append(.init(name: "contents", value: "read")) }
     components?.queryItems = items
     return components?.url?.absoluteString ?? ""
 }
@@ -1234,6 +1272,7 @@ private struct CoordinatorGitHub: View {
 
 private struct GitHubAppSheet: View {
     @State private var variables = false
+    @State private var smartPermissions = false
     @ObservedObject var model: NativePanelModel
     @Environment(\.dismiss) private var dismiss
     @State private var accountType = "personal"
@@ -1274,8 +1313,11 @@ private struct GitHubAppSheet: View {
                 .foregroundStyle(.secondary)
             Toggle(contentsReadLabel(model), isOn: $preview)
                 .toggleStyle(.checkbox)
-            Toggle(model.t("Allow GitHub-hosted fallback later (Variables read and write)",
-                           "允许日后开启 GitHub 托管兜底（Variables 读写权限）"), isOn: $variables)
+            Toggle(model.t("Allow Smart Fallback later (Commit statuses read and write, Contents read)",
+                           "允许日后开启智能兜底（Commit statuses 读写，Contents 只读）"), isOn: $smartPermissions)
+                .toggleStyle(.checkbox)
+            Toggle(model.t("Allow variable-based fallback later (Variables read and write)",
+                           "允许日后开启仓库变量兜底（Variables 读写权限）"), isOn: $variables)
                 .toggleStyle(.checkbox)
             if !model.errorMessage.isEmpty {
                 Text(model.errorMessage).textSelection(.enabled).foregroundStyle(.orange)
@@ -1288,6 +1330,7 @@ private struct GitHubAppSheet: View {
                     model.perform("github-connect", ["account_type": accountType,
                                                      "organization": accountType == "organization" ? org : "",
                                                      "variables_write": String(variables),
+                                                     "smart_fallback_permissions": String(smartPermissions),
                                                      "workflow_read": String(preview)])
                 }.keyboardShortcut(.defaultAction)
                     .disabled((accountType == "organization" && !validOrganization) || !model.keychainAvailable)
@@ -1955,6 +1998,7 @@ private struct CoordinatorRepository: View {
     @State private var retry = false
     @State private var trustedBranches = false
     @State private var hosted = false
+    @State private var smartFallback = false
     @State private var docker = false
     @State private var workflowRead = false
     @State private var showGuide = false
@@ -2073,8 +2117,8 @@ private struct CoordinatorRepository: View {
                         Text(model.t("Runner registration uses Administration read and write. Accepting jobs uses Actions read. Smoke tests and automatic retry also need Actions write.", "注册 Runner 需要 Administration 读写权限。接单需要 Actions 读取权限，运行验收和自动重试还需要 Actions 写入权限。")).foregroundStyle(.secondary)
                         Toggle(contentsReadLabel(model), isOn: $workflowRead)
                         if repository.count == 2 {
-                            GitHubLink(title: model.t("Create token for jobs and smoke tests", "创建接单和验收令牌"), destination: tokenURL(repository, write: true, workflowRead: workflowRead, variables: hosted))
-                            if !retry { GitHubLink(title: model.t("Create token for jobs only", "创建仅用于接单的令牌"), destination: tokenURL(repository, write: false, workflowRead: workflowRead, variables: hosted)) }
+                            GitHubLink(title: model.t("Create token for jobs and smoke tests", "创建接单和验收令牌"), destination: tokenURL(repository, write: true, workflowRead: workflowRead, variables: hosted, smart: smartFallback))
+                            if !retry { GitHubLink(title: model.t("Create token for jobs only", "创建仅用于接单的令牌"), destination: tokenURL(repository, write: false, workflowRead: workflowRead, variables: hosted, smart: smartFallback)) }
                         }
                     }.padding(.vertical, 5)
                 }
@@ -2123,13 +2167,13 @@ private struct CoordinatorRepository: View {
             Text(model.t("Use runs-on: sparemill for these defaults. Request a specific size with sparemill-4cpu-8gib.", "普通任务使用 runs-on: sparemill。如需指定规格，可填写 sparemill-4cpu-8gib。")).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
         if configured {
-            WorkflowOptions(model: model, hosted: $hosted, docker: $docker)
+            WorkflowOptions(model: model, hosted: $hosted, smart: $smartFallback, docker: $docker)
         }
         Section {
             Button(model.t("Verify and Save", "验证并保存")) {
                 var fields = ["repository":repo, "cpus":String(cpus), "memory_mib":String(memory), "default_arch":arch,
                               "trusted_branches":String(trustedBranches), "auto_retry_runner_loss":String(retry),
-                              "hosted_fallback":String(hosted), "docker":String(docker)]
+                              "hosted_fallback":String(hosted), "smart_fallback":String(smartFallback), "docker":String(docker)]
                 fields["auth_mode"] = authMode
                 if authMode == "pat", !token.isEmpty { fields["token"] = token }
                 model.perform("configure", fields)
@@ -2153,6 +2197,7 @@ private struct CoordinatorRepository: View {
         arch = data.value("default_arch"); retry = data.flag("auto_retry_runner_loss")
         trustedBranches = data.flag("trusted_branches")
         hosted = data.flag("hosted_fallback")
+        smartFallback = data.flag("smart_fallback")
         docker = data.flag("docker")
         loaded = true
     }

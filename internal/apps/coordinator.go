@@ -157,10 +157,11 @@ func (c *control) startMaintain() {
 }
 
 // Omitted flags preserve this repository's policy when an older client saves
-// other settings. A newly connected repository starts with both flags off.
+// other settings. A newly connected repository starts with these flags off.
 type repositoryOptions struct {
 	Docker              *bool `json:"docker"`
 	HostedFallback      *bool `json:"hosted_fallback"`
+	SmartFallback       *bool `json:"smart_fallback"`
 	AutoRetryRunnerLoss *bool `json:"auto_retry_runner_loss"`
 	TrustedBranches     *bool `json:"trusted_branches"`
 }
@@ -171,6 +172,9 @@ func (options *repositoryOptions) update(s *coordinator.Settings) {
 	}
 	if options.Docker != nil {
 		s.Docker = *options.Docker
+	}
+	if options.SmartFallback != nil {
+		s.SmartFallback = *options.SmartFallback
 	}
 	if options.HostedFallback != nil {
 		s.HostedFallback = *options.HostedFallback
@@ -198,6 +202,7 @@ func (c *control) applyLocked(s coordinator.Settings, persist bool, options *rep
 	if persist {
 		s.AutoRetryRunnerLoss = c.settings.AutoRetryRunnerLoss
 		s.TrustedBranches = c.settings.TrustedBranches
+		s.SmartFallback = c.settings.SmartFallback
 		s.Docker, s.HostedFallback = c.settings.Docker, c.settings.HostedFallback
 		options.update(&s)
 	}
@@ -263,6 +268,9 @@ func (c *control) applyLocked(s coordinator.Settings, persist bool, options *rep
 	if err == nil && persist {
 		checkCtx, cancel := context.WithTimeout(c.ctx, 25*time.Second)
 		err = next.Check(checkCtx)
+		if err == nil && s.SmartFallback {
+			err = next.CheckSmartFallback(checkCtx)
+		}
 		if err == nil && s.HostedFallback {
 			err = next.ResetHosted(checkCtx)
 		} else if err == nil && c.settings.HostedFallback && c.engine != nil {
@@ -417,6 +425,7 @@ func (c *control) panel(w http.ResponseWriter, r *http.Request) {
 			draftOptions.TrustedBranches = checkbox("trustedBranches")
 			draftOptions.Docker = checkbox("docker")
 			draftOptions.HostedFallback = checkbox("hostedFallback")
+			draftOptions.SmartFallback = checkbox("smartFallback")
 			err = c.apply(coordinator.Settings{Repository: draftRepo, AuthMode: r.PostForm.Get("auth_mode"), GitHubToken: strings.TrimSpace(r.PostForm.Get("token")), CPUs: draftCPU, MemoryMiB: draftMemory, DefaultArch: draftArch}, true, &draftOptions)
 		}
 		settingsError = err != nil
@@ -545,35 +554,37 @@ func (c *control) panel(w http.ResponseWriter, r *http.Request) {
 	connections, _ := c.connections()
 	accounts, pools, githubSetup := c.managementViews()
 	_ = coordinatorPage.ExecuteTemplate(w, "page", struct {
-		Connections                     []repositoryView
-		GitHubConnections               []githubConnectionView
-		KeychainAvailable               bool
-		Pools                           []runnerPool
-		GitHubSetup                     appStatus
-		Repo, Message, Invite, Recent   string
-		FormRepo, RepositoryPattern     string
-		SettingsError                   bool
-		App                             appStatus
-		AuthMode                        string
-		HasPAT, HasApp                  bool
-		AutoRetryRunnerLoss             bool
-		TrustedBranches                 bool
-		Docker, HostedFallback          bool
-		Hosted                          coordinator.HostedStatus
-		CacheRecipes                    []coordinator.CacheRecipe
-		DefaultArch, RecommendedArch    string
-		Address, Invitation, InviteArch string
-		Issued                          []deviceapi.IssuedInvite
-		Invitations                     []deviceapi.Invitation
-		LocalInvitation                 bool
-		Err                             error
-		CPUs, Memory                    int
-		Devices                         []deviceapi.Device
+		Connections                           []repositoryView
+		GitHubConnections                     []githubConnectionView
+		KeychainAvailable                     bool
+		Pools                                 []runnerPool
+		GitHubSetup                           appStatus
+		Repo, Message, Invite, Recent         string
+		FormRepo, RepositoryPattern           string
+		SettingsError                         bool
+		App                                   appStatus
+		AuthMode                              string
+		HasPAT, HasApp                        bool
+		AutoRetryRunnerLoss                   bool
+		TrustedBranches                       bool
+		Docker, HostedFallback, SmartFallback bool
+		SmartExample, SmartMatrix             string
+		Hosted                                coordinator.HostedStatus
+		CacheRecipes                          []coordinator.CacheRecipe
+		DefaultArch, RecommendedArch          string
+		Address, Invitation, InviteArch       string
+		Issued                                []deviceapi.IssuedInvite
+		Invitations                           []deviceapi.Invitation
+		LocalInvitation                       bool
+		Err                                   error
+		CPUs, Memory                          int
+		Devices                               []deviceapi.Device
 	}{
 		KeychainAvailable: appsecret.KeychainAvailable(),
 		GitHubConnections: accounts, Pools: pools, GitHubSetup: githubSetup, Connections: connections, App: setupView, AuthMode: s.AuthMode, HasPAT: s.GitHubToken != "", HasApp: s.GitHubApp != nil, Repo: s.Repository, Message: msg, Invite: invite, InviteArch: archHint, Issued: issued, Invitations: c.reg.Invitations(), Recent: last, Address: address, Invitation: invitation, LocalInvitation: isLocalInviteAddress(strings.SplitN(invitation, " ", 2)[0]),
 		FormRepo: formRepo, RepositoryPattern: repositoryInputPattern, SettingsError: settingsError,
-		AutoRetryRunnerLoss: s.AutoRetryRunnerLoss, TrustedBranches: s.TrustedBranches, Docker: s.Docker, HostedFallback: s.HostedFallback, Hosted: hosted, CacheRecipes: coordinator.CacheRecipes(),
+		AutoRetryRunnerLoss: s.AutoRetryRunnerLoss, TrustedBranches: s.TrustedBranches, Docker: s.Docker, HostedFallback: s.HostedFallback, Hosted: hosted,
+		SmartFallback: s.SmartFallback, SmartExample: smartWorkflow(s.TrustedBranches, false), SmartMatrix: smartWorkflow(s.TrustedBranches, true), CacheRecipes: coordinator.CacheRecipes(),
 		DefaultArch: s.DefaultArch, RecommendedArch: preferredArch(c.eligibleDevices(time.Now()), s.CPUs, s.MemoryMiB, s.Docker),
 		Err: err, CPUs: s.CPUs, Memory: s.MemoryMiB, Devices: c.reg.List(),
 	})

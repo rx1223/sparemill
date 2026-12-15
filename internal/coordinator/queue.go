@@ -65,6 +65,11 @@ func queueLabels(labels []string) (pool poolSpec, reason string, local bool) {
 		if len(labels) != 1 {
 			return poolSpec{}, "工作流请求了多个标签。普通任务只需 sparemill，指定架构或规格时单独填写对应标签。", true
 		}
+		// The routing step has already assigned this label to exactly one
+		// registration. It isn't a misspelled pool, or fresh demand.
+		if smartJITLabel.MatchString(lower) {
+			return poolSpec{}, "", false
+		}
 		if spec, ok := parsePoolLabel(lower); ok {
 			return spec, "", true
 		}
@@ -178,6 +183,9 @@ func (c *Coordinator) refreshQueue(ctx context.Context) error {
 		return c.refreshQueue(ctx)
 	}
 	c.nextScan = b.started.Add(scanInterval)
+	if c.settings.SmartFallback {
+		c.nextScan = b.started.Add(smartScanInterval)
+	}
 	if c.scanCursor != nil {
 		d.truncated = true
 		if len(d.queued) == 0 {
@@ -207,6 +215,12 @@ func (c *Coordinator) refreshQueue(ctx context.Context) error {
 	c.permits = d.queued
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// Route grants remain consumed through the deadline, even after cleanup.
+	for key, g := range c.state.SmartGrants {
+		if p := c.permits[key]; p != nil && p.smart != nil {
+			p.count -= g.Count
+		}
+	}
 	for _, r := range c.state.Reservations {
 		if r.Finished {
 			continue
@@ -217,7 +231,7 @@ func (c *Coordinator) refreshQueue(ctx context.Context) error {
 			c.busy[r.RunnerID] = true
 			continue
 		}
-		if pool := c.permits[cmp.Or(r.Pool, r.Arch)]; pool != nil {
+		if pool := c.permits[cmp.Or(r.Pool, r.Arch)]; pool != nil && pool.smart == nil {
 			pool.count--
 		}
 	}
@@ -238,6 +252,9 @@ func (c *Coordinator) Queue(ctx context.Context) (QueueSnapshot, error) {
 	snapshot.Jobs = slices.Clone(snapshot.Jobs)
 	snapshot.Devices = make(map[string]LeaseState)
 	c.mu.Lock()
+	if c.smartSignalFailed {
+		snapshot.PolicyWarning = strings.TrimSpace(snapshot.PolicyWarning + " " + smartSignalWarning)
+	}
 	now := c.clock()
 	for _, r := range c.state.Reservations {
 		// ClaimOffer also counts finished registrations pending GitHub

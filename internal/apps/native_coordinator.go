@@ -187,7 +187,11 @@ func (c *control) DesktopAction(ctx context.Context, action string, f map[string
 		if e != nil {
 			return nil, e
 		}
-		options := &repositoryOptions{AutoRetryRunnerLoss: retry, TrustedBranches: trusted, Docker: docker, HostedFallback: hosted}
+		smart, e := nativeBool(f, "smart_fallback")
+		if e != nil {
+			return nil, e
+		}
+		options := &repositoryOptions{AutoRetryRunnerLoss: retry, TrustedBranches: trusted, Docker: docker, HostedFallback: hosted, SmartFallback: smart}
 		return nil, c.apply(coordinator.Settings{AuthMode: f["auth_mode"], Repository: f["repository"], GitHubToken: strings.TrimSpace(f["token"]), CPUs: cpus, MemoryMiB: mem, DefaultArch: f["default_arch"]}, true, options)
 	case "jobs", "devices", "invites":
 		return nil, nil

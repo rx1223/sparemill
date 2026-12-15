@@ -16,6 +16,15 @@
 {{if .Review.Notice}}<p class="notice">{{tr .Review.Notice}}</p>{{end}}
 <p>Expand a job to see its suggested change. Review its dependencies and branch triggers before running trusted jobs on employee devices. Check the tools used by third-party actions as well.</p>
 {{if .Pasted}}<p class="muted">Line numbers refer to the pasted version. Check the current file on GitHub before committing.</p>{{end}}
+{{if .SmartExample}}
+<section class="card">
+<h3>Smart Fallback is on</h3>
+<p>Use it for tests that work on both the default VM and <code>ubuntu-latest</code>. Check the compatibility notes below. Routing and hosted tests can both use paid minutes.</p>
+<p>Add <code>route</code> under the existing <code>jobs</code>, add it to the test’s dependencies and replace <code>runs-on</code>. Keep the job ID, steps and conditions. Have the route wait on the same prerequisites. Each route serves one job or one fully parallel matrix.</p>
+<details open><summary>Single job</summary><pre>{{.SmartExample}}</pre><button type="button" data-copy-line>Copy single job example</button><span role="status"></span></details>
+<details><summary>Parallel matrix</summary><p>Keep the existing matrix and set <code>slots</code> to its size (1–16). Avoid approvals or concurrency limits after routing.</p><pre>{{.SmartMatrix}}</pre><button type="button" data-copy-line>Copy matrix example</button><span role="status"></span></details>
+</section>
+{{end}}
 {{$edit:=.Review.EditURL}}
 {{range .Rows}}<details class="card" {{if eq (len $.Rows) 1}}open{{end}}><summary><strong>{{.Key}}</strong>{{if and .Name (ne .Name .Key)}} · {{.Name}}{{end}}</summary>
 {{if .Problem}}<p>{{tr .Problem}}</p><a href="{{$edit}}" target="_blank" rel="noreferrer">Review workflow on GitHub</a>
@@ -23,10 +32,12 @@
 {{$job:=.}}
 <p>{{if .PinnedArch}}This workflow selects or checks for {{.PinnedArch}}. The suggested line keeps that architecture.{{else if eq .Suggested.Arch "auto"}}Auto Architecture can use ARM64 or x64. Check that native dependencies and build outputs support both.{{else}}Use the repository default{{if .Suggested.Arch}} ({{.Suggested.Arch}}){{end}}.{{end}}
 {{if .Suggested.Arch}}{{if .Suggested.Ready}}A device is ready.{{else}}No available device currently meets the resource requirements.{{end}}{{if and .SourceArch (ne .Suggested.Arch "auto") (ne .SourceArch .Suggested.Arch)}} The original runner uses {{.SourceArch}}. Check that native dependencies and build outputs support {{.Suggested.Arch}}.{{end}}{{else}} The default architecture is pending. See <a href="/#repo-setup">repository settings</a>.{{end}}</p>
+{{if $.SmartExample}}<details><summary>Other options without Smart Fallback</summary>{{end}}
 <pre>{{.Replacement .Suggested.Label}}</pre><button type="button" data-copy-line>Copy suggested line</button><span role="status"></span>
 {{if .Options}}<details><summary>This job needs a specific architecture</summary>
 {{range .Options}}<p><strong>{{.Arch}}</strong> · {{if .Ready}}A device is ready{{else}}No available device currently meets the requirements{{end}}</p>
 <pre>{{$job.Replacement .Label}}</pre><button type="button" class="secondary" data-copy-line>Copy {{.Arch}} line</button><span role="status"></span>{{end}}</details>{{end}}
+{{if $.SmartExample}}</details>{{end}}
 <a href="{{$edit}}#L{{.Line}}" target="_blank" rel="noreferrer">Review and edit line {{.Line}} on GitHub</a>
 {{end}}</details>{{end}}
 <script defer src="/workflow-connect.js"></script><p>After merging to the default branch, open <a href="/jobs">Job history</a> to see which device ran the job.</p>

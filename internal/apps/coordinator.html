@@ -96,7 +96,8 @@
       <p>在 GitHub 上创建 App 后，选择 <strong>Only select repositories</strong> 并勾选需要授权的仓库。私钥只保存在本机。</p>
       <p class="muted">Administration 读写权限用于注册临时 Runner，Actions 读写权限用于接单、验收和重试。</p>
       <label><input type="checkbox" name="workflow_read" value="true"> 允许预览工作流并核实非默认分支的提交（Contents 只读）</label>
-      <label><input type="checkbox" name="variables_write" value="true"> 允许以后启用 GitHub 托管 Runner 兜底（Variables 读写）</label>
+      <label><input type="checkbox" name="smart_fallback_permissions" value="true"> 允许日后开启智能兜底（Commit statuses 读写，Contents 只读）</label>
+      <label><input type="checkbox" name="variables_write" value="true"> 允许日后开启仓库变量兜底（Variables 读写）</label>
       <small>应用可修改获授权仓库的 Actions 变量。兜底默认关闭，可在各仓库设置中单独开启。</small>
       <button>连接 GitHub</button>
       {{end}}
@@ -290,8 +291,28 @@
 <label><input type="checkbox" name="autoRetryRunnerLoss" {{if .AutoRetryRunnerLoss}}checked{{end}} aria-describedby="retry-hint"> Runner 失联后在另一台设备重试一次</label>
 <input type="hidden" name="autoRetryRunnerLoss" value="off">
 <p class="muted" id="retry-hint">适用于可以从头重复执行的任务。首次运行因设备失联而中断时，待原工作流结束、另一台设备可用后，Coordinator 请求 GitHub 从头重跑。代码或测试失败、原因不明的中断都保留原结果。GitHub 也可能重跑依赖此任务的 job。已有令牌需具备 Actions 读写权限。</p>
+<section class="workflow-options" aria-labelledby="smart-heading">
+  <h3 id="smart-heading">智能兜底</h3>
+  <label><input type="checkbox" name="smartFallback" {{if .SmartFallback}}checked{{end}} aria-describedby="smart-hint smart-cost"> 本地 Runner 未就绪时改用 GitHub 托管 Linux</label>
+  <input type="hidden" name="smartFallback" value="off">
+  <p id="smart-hint">请为私库的 GitHub App 或令牌授予 <strong>Commit statuses 读写</strong>和 <strong>Contents 只读</strong>权限，无需 Variables 权限。验证并保存后，按下方示例修改工作流。</p>
+  <p id="smart-cost" class="notice">每次路由都在 <code>ubuntu-latest</code> 上执行。如果管理端离线、PR 不符合接单条件或本地 Runner 未能按时就绪，测试也会在 GitHub 上运行。两者都可能消耗付费分钟。</p>
+  <details {{if .SmartFallback}}open{{end}}><summary>在工作流中添加路由</summary>
+    <p>将示例合并到工作流的 <code>jobs</code> 中，保留现有任务名称、步骤、依赖、PR 限制和分支筛选条件。只有依赖 <code>route</code> 并使用其输出的任务才会自动切换，默认等待 120 秒。</p>
+    <p>每个任务或完全并行的矩阵单独使用一个路由。多个路由应分别设置不同的 key。请给路由也加上原任务的依赖，避免等待审批或设置 max-parallel。重跑将使用 GitHub 托管。</p>
+    <label for="smart-yaml">单个任务</label>
+    <textarea id="smart-yaml" readonly rows="9" spellcheck="false">{{.SmartExample}}</textarea>
+    {{template "copy-yaml" "smart-yaml"}}
+    <details><summary>已有的 8 分片矩阵</summary>
+      <p>将 <code>slots</code> 设为矩阵的分片数（1–16），保留现有 <code>strategy</code>。</p>
+      <textarea id="smart-matrix" aria-label="已有的 8 分片矩阵" readonly rows="11" spellcheck="false">{{.SmartMatrix}}</textarea>
+      {{template "copy-yaml" "smart-matrix"}}
+    </details>
+    <p class="muted">如需恢复纯本地运行，请移除路由任务和对应依赖，改回 <code>runs-on: sparemill</code>。仅关闭此开关会让使用路由的任务走 GitHub 托管。</p>
+  </details>
+</section>
 <section class="workflow-options" aria-labelledby="hosted-heading">
-  <h3 id="hosted-heading">GitHub 托管 Runner 兜底</h3>
+  <h3 id="hosted-heading">通过仓库变量启用 GitHub 托管 Runner 兜底</h3>
   <label><input type="checkbox" name="hostedFallback" {{if .HostedFallback}}checked{{end}} aria-describedby="hosted-hint hosted-cost"> 本地算力不足时允许新任务使用 GitHub 托管的 Linux Runner</label>
   <input type="hidden" name="hostedFallback" value="off">
   <p id="hosted-hint">保留 <code>runs-on: sparemill</code> 的任务仍只在本地跑。如需开启，请为本仓库的 GitHub App 或个人令牌授予 <strong>Variables 读写权限</strong>。选定默认架构，默认规格不超过 2 vCPU、8192 MiB。选择「自动选择架构」后，托管任务使用 x64。勾选后点「验证并保存配置」。管理端会自动创建缺失的仓库变量 <code>SPAREMILL_HOSTED</code>，先设为 <code>local</code>，之后自动维护。工作流只需读取该变量。替换需要兜底的任务的 <code>runs-on</code> 行，保留分支和事件限制。</p>

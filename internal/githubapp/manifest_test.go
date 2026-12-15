@@ -24,7 +24,7 @@ func TestRegistrationForOwnerNeedsNoRepositoryOrLookup(t *testing.T) {
 		{"", "/settings/apps/new"},
 		{"Test-Co", "/organizations/Test-Co/settings/apps/new"},
 	} {
-		endpoint, manifest, err := RegistrationForOwner(ctx, tc.organization, state, testManifestCallback, "abc123", false, false)
+		endpoint, manifest, err := RegistrationForOwner(ctx, tc.organization, state, testManifestCallback, "abc123", RegistrationOptions{})
 		u, parseErr := url.Parse(endpoint)
 		if err != nil || parseErr != nil || u.Scheme != "https" || u.Host != "github.com" ||
 			u.Path != tc.path || u.Query().Get("state") != state || len(u.Query()) != 1 {
@@ -42,17 +42,17 @@ func TestRegistrationForOwnerNeedsNoRepositoryOrLookup(t *testing.T) {
 		}
 	}
 	for _, org := range []string{"team/repo", "github.com/team", " team", "team--name", "-team", "team-", "team?x", strings.Repeat("a", 40)} {
-		if endpoint, manifest, err := RegistrationForOwner(ctx, org, state, testManifestCallback, "abc123", false, false); err == nil || endpoint != "" || manifest != "" {
+		if endpoint, manifest, err := RegistrationForOwner(ctx, org, state, testManifestCallback, "abc123", RegistrationOptions{}); err == nil || endpoint != "" || manifest != "" {
 			t.Fatal("invalid organization used in GitHub URL")
 		}
 		if _, _, err := ConvertForOwner(ctx, org, "code-1234567890"); err == nil {
 			t.Fatal("invalid organization accepted for conversion")
 		}
 	}
-	if _, _, err := RegistrationForOwner(ctx, "", state, testManifestCallback+"?forward=1", "abc123", false, false); err == nil {
+	if _, _, err := RegistrationForOwner(ctx, "", state, testManifestCallback+"?forward=1", "abc123", RegistrationOptions{}); err == nil {
 		t.Fatal("accepted unsafe callback")
 	}
-	if _, _, err := RegistrationForOwner(ctx, "", "", testManifestCallback, "abc123", false, false); err == nil {
+	if _, _, err := RegistrationForOwner(ctx, "", "", testManifestCallback, "abc123", RegistrationOptions{}); err == nil {
 		t.Fatal("accepted empty challenge")
 	}
 }

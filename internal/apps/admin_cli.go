@@ -179,6 +179,7 @@ func (c *control) statusReport() map[string]any {
 	retry := c.settings.AutoRetryRunnerLoss
 	trusted := c.settings.TrustedBranches
 	docker := c.settings.Docker
+	smart := c.settings.SmartFallback
 	hosted := coordinator.HostedStatus{RunsOn: coordinator.HostedRunsOn}
 	if c.engine != nil {
 		hosted = c.engine.HostedStatus()
@@ -203,7 +204,8 @@ func (c *control) statusReport() map[string]any {
 		"connection_id": repo, "connections": connections,
 		"github_connections": accounts, "pools": pools, "github_setup": setup, "keychain_available": appsecret.KeychainAvailable(),
 		"auth_mode": mode, "app_slug": slug, "has_pat": hasPAT, "configured": configured, "repository": repo, "default_arch": arch, "cpus": cpus, "memory_mib": mem,
-		"auto_retry_runner_loss": retry, "trusted_branches": trusted, "docker": docker, "hosted_fallback": hosted.Enabled, "hosted": hosted, "active_leases": active, "device_count": len(c.reg.List()),
+		"auto_retry_runner_loss": retry, "trusted_branches": trusted, "docker": docker, "smart_fallback": smart, "smart_fallback_yaml": smartWorkflow(trusted, false), "smart_fallback_matrix_yaml": smartWorkflow(trusted, true),
+		"hosted_fallback": hosted.Enabled, "hosted": hosted, "active_leases": active, "device_count": len(c.reg.List()),
 	}
 }
 

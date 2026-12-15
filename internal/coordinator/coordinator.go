@@ -38,6 +38,7 @@ type Settings struct {
 	TrustedBranches         bool
 	Docker                  bool
 	HostedFallback          bool
+	SmartFallback           bool `json:",omitempty"`
 }
 
 const (
@@ -65,22 +66,28 @@ type reservation struct {
 	Expires        time.Time
 	VerifiedAt     time.Time `json:",omitempty"`
 	CheckIdleAfter time.Time
+	Smart          *smartLease `json:",omitempty"`
 	Finished       bool
 }
 type ledger struct {
 	Repository   string
 	Reservations map[string]reservation
+	SmartGrants  map[string]smartGrant `json:",omitempty"`
 }
 type Coordinator struct {
-	isolatedHistory bool
-	settings        Settings
-	history         jobHistory
-	hosted          hostedWriter
-	api             githubAPI
-	file            string
-	mu              sync.Mutex
-	state           ledger
-	clock           func() time.Time
+	isolatedHistory   bool
+	settings          Settings
+	history           jobHistory
+	hosted            hostedWriter
+	smartSource       *githubapp.Source // protected by api.mu
+	smartAPI          *githubAPI
+	smartBranch       *githubAPI
+	api               githubAPI
+	file              string
+	mu                sync.Mutex
+	state             ledger
+	smartSignalFailed bool // guarded by mu, independent of queue scan cache
+	clock             func() time.Time
 
 	claimMu     sync.Mutex // One scan or registration at a time across all polling devices.
 	queue       QueueSnapshot
@@ -123,7 +130,7 @@ func NewWithKeyDir(settings Settings, stateDir, keyDir string) (*Coordinator, er
 		return nil, err
 	}
 	c := &Coordinator{isolatedHistory: stateDir != keyDir, settings: settings, file: filepath.Join(stateDir, "coordinator-leases.json"), clock: time.Now,
-		state: ledger{settings.Repository, map[string]reservation{}},
+		state: ledger{Repository: settings.Repository, Reservations: map[string]reservation{}},
 	}
 	c.history.autoRetry = settings.AutoRetryRunnerLoss
 	c.history.open(stateDir, settings.Repository)
@@ -162,6 +169,9 @@ func NewWithKeyDir(settings Settings, stateDir, keyDir string) (*Coordinator, er
 		}
 	}
 	c.state.Reservations = state.Reservations
+	if strings.EqualFold(state.Repository, settings.Repository) {
+		c.state.SmartGrants = state.SmartGrants
+	}
 	return c, nil
 }
 
@@ -190,11 +200,24 @@ func (c *Coordinator) Check(ctx context.Context) error {
 
 // update commits the new state before making it visible to other goroutines. Caller holds mu.
 func (c *Coordinator) update(change func(map[string]reservation)) error {
-	next := ledger{c.settings.Repository, make(map[string]reservation, len(c.state.Reservations))}
+	return c.updateLedger(func(next *ledger) { change(next.Reservations) })
+}
+
+func (c *Coordinator) updateLedger(change func(*ledger)) error {
+	next := ledger{Repository: c.settings.Repository, Reservations: make(map[string]reservation, len(c.state.Reservations))}
+	if len(c.state.SmartGrants) > 0 {
+		next.SmartGrants = make(map[string]smartGrant)
+		now := c.clock()
+		for id, grant := range c.state.SmartGrants {
+			if now.Before(grant.Deadline) {
+				next.SmartGrants[id] = grant
+			}
+		}
+	}
 	for id, r := range c.state.Reservations {
 		next.Reservations[id] = r
 	}
-	change(next.Reservations)
+	change(&next)
 	if err := store.Save(c.file, next); err != nil {
 		return err
 	}
@@ -293,7 +316,15 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 	}
 	// Queue observations can be reused for 45 seconds. Do not reuse a
 	// cached permission or branch tip to authorize a fresh credential.
-	if len(pool.trusted) > 0 {
+	if pool.smart != nil {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, pool.smart.Deadline.Sub(c.clock()))
+		defer cancel()
+		if !c.recheckRoute(ctx, pool.smart, branch) {
+			pool.count = 0
+			return nil, nil
+		}
+	} else if len(pool.trusted) > 0 {
 		reason, err := c.verifyTrust(ctx, *pool.trusted[0], &trustChecks{})
 		if err != nil || reason != "" {
 			c.resetScan()
@@ -312,7 +343,34 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 		Expires: c.clock().Add(leaseTTL), VerifiedAt: verifiedAt, CheckIdleAfter: c.clock().Add(idleStartupGrace),
 	}
 	c.mu.Lock()
-	err = c.update(func(rs map[string]reservation) { rs[id] = r })
+	label := pool.key
+	if pool.smart != nil {
+		if !c.canReserveSmart(pool.smart) {
+			c.mu.Unlock()
+			pool.count = 0
+			return nil, nil
+		}
+		var suffix [8]byte
+		if _, err := rand.Read(suffix[:]); err != nil {
+			c.mu.Unlock()
+			return nil, err
+		}
+		label = pool.smart.label(hex.EncodeToString(suffix[:]))
+		r.Smart = &smartLease{JobID: pool.smart.job.ID, Label: label, SHA: pool.smart.run.HeadSHA, Deadline: pool.smart.Deadline}
+		r.CheckIdleAfter = pool.smart.Deadline.Add(smartIdleGrace)
+	}
+	err = c.updateLedger(func(next *ledger) {
+		next.Reservations[id] = r
+		if r.Smart != nil {
+			if next.SmartGrants == nil {
+				next.SmartGrants = map[string]smartGrant{}
+			}
+			g := next.SmartGrants[r.Pool]
+			g.Deadline = r.Smart.Deadline
+			g.Count++
+			next.SmartGrants[r.Pool] = g
+		}
+	})
 	c.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -322,7 +380,10 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 		pool.trusted = pool.trusted[1:]
 	}
 	// Keep the reservation even if a POST response is lost. Reconciliation finds it by name.
-	runnerID, config, err := c.register(ctx, id, pool.key)
+	if r.Smart != nil && !c.clock().Before(r.Smart.Deadline) {
+		return nil, c.Finish(ctx, deviceID, id)
+	}
+	runnerID, config, err := c.register(ctx, id, label)
 	if err != nil {
 		return nil, err
 	}
@@ -330,6 +391,9 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 	defer c.mu.Unlock()
 	r = c.state.Reservations[id]
 	r.RunnerID = runnerID
+	if r.Smart != nil && !c.clock().Before(r.Smart.Deadline) {
+		r.Finished = true
+	}
 	if err := c.update(func(rs map[string]reservation) { rs[id] = r }); err != nil {
 		return nil, err
 	}
@@ -355,7 +419,7 @@ func (p *poolDemand) precedes(other *poolDemand) bool {
 func (c *Coordinator) fittingPool(arch string, cpus, memoryMiB int) *poolDemand {
 	var best *poolDemand
 	for _, pool := range c.permits {
-		if pool.count <= 0 || !MatchesArch(pool.arch, arch) || pool.cpus > cpus || pool.memoryMiB > memoryMiB {
+		if pool.count <= 0 || (pool.smart != nil && !c.clock().Before(pool.smart.Deadline)) || !MatchesArch(pool.arch, arch) || pool.cpus > cpus || pool.memoryMiB > memoryMiB {
 			continue
 		}
 		if best == nil || pool.precedes(best) {
@@ -508,6 +572,11 @@ func (c *Coordinator) expireIdle(ctx context.Context) error {
 
 // Maintain removes abandoned GitHub registrations even when no device is polling.
 func (c *Coordinator) Maintain(ctx context.Context) {
+	if c.settings.SmartFallback {
+		done := make(chan struct{})
+		go func() { defer close(done); c.maintainSmart(ctx) }()
+		defer func() { <-done }()
+	}
 	defer func() {
 		c.claimMu.Lock()
 		defer c.claimMu.Unlock()

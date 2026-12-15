@@ -16,6 +16,15 @@
 {{if .Review.Notice}}<p class="notice">{{.Review.Notice}}</p>{{end}}
 <p>展开一个 job 查看建议。请核对任务依赖和触发分支，只将可信任务放入员工设备池。第三方 Action 的内部依赖也需自行核对。</p>
 {{if .Pasted}}<p class="muted">以下行号来自粘贴的版本，提交前请与 GitHub 文件核对。</p>{{end}}
+{{if .SmartExample}}
+<section class="card">
+<h3>智能兜底已开启</h3>
+<p>适用于兼容默认虚拟机和 <code>ubuntu-latest</code> 的测试。先核对下方的兼容性提示。路由和托管测试都可能消耗付费分钟。</p>
+<p>将 <code>route</code> 放到已有的 <code>jobs</code> 下，再给测试添加依赖并替换 <code>runs-on</code>。保留任务名称、步骤和条件。有前置依赖时，也让路由等待这些依赖。每个路由只供一个任务或一组同时启动的分片使用。</p>
+<details open><summary>单个任务</summary><pre>{{.SmartExample}}</pre><button type="button" data-copy-line>复制单任务示例</button><span role="status"></span></details>
+<details><summary>并行矩阵</summary><p>保留原有矩阵，将 <code>slots</code> 改为分片数（1–16）。路由后不要再等待审批或限制并发。</p><pre>{{.SmartMatrix}}</pre><button type="button" data-copy-line>复制矩阵示例</button><span role="status"></span></details>
+</section>
+{{end}}
 {{$edit:=.Review.EditURL}}
 {{range .Rows}}<details class="card" {{if eq (len $.Rows) 1}}open{{end}}><summary><strong>{{.Key}}</strong>{{if and .Name (ne .Name .Key)}} · {{.Name}}{{end}}</summary>
 {{if .Problem}}<p>{{.Problem}}</p><a href="{{$edit}}" target="_blank" rel="noreferrer">在 GitHub 审阅工作流配置</a>
@@ -23,10 +32,12 @@
 {{$job:=.}}
 <p>{{if .PinnedArch}}原工作流选择或检查了 {{.PinnedArch}}，建议保留该架构。{{else if eq .Suggested.Arch "auto"}}自动选择架构时可能使用 ARM64 或 x64，请确认原生依赖和构建产物支持这两种架构。{{else}}建议使用仓库默认架构{{if .Suggested.Arch}}（{{.Suggested.Arch}}）{{end}}。{{end}}
 {{if .Suggested.Arch}}{{if .Suggested.Ready}}有在线设备可接单。{{else}}当前没有满足资源要求的可用设备。{{end}}{{if and .SourceArch (ne .Suggested.Arch "auto") (ne .SourceArch .Suggested.Arch)}}原运行环境是 {{.SourceArch}}，请确认原生依赖和构建产物支持 {{.Suggested.Arch}}。{{end}}{{else}}默认架构待确定，请在 <a href="/#repo-setup">仓库设置</a> 查看。{{end}}</p>
+{{if $.SmartExample}}<details><summary>其他方式（以下单行配置不使用智能兜底）</summary>{{end}}
 <pre>{{.Replacement .Suggested.Label}}</pre><button type="button" data-copy-line>复制建议行</button><span role="status"></span>
 {{if .Options}}<details><summary>任务需要指定架构</summary>
 {{range .Options}}<p><strong>{{.Arch}}</strong> · {{if .Ready}}有在线设备可接单{{else}}当前没有满足资源要求的可用设备{{end}}</p>
 <pre>{{$job.Replacement .Label}}</pre><button type="button" class="secondary" data-copy-line>复制 {{.Arch}} 替换行</button><span role="status"></span>{{end}}</details>{{end}}
+{{if $.SmartExample}}</details>{{end}}
 <a href="{{$edit}}#L{{.Line}}" target="_blank" rel="noreferrer">在 GitHub 审阅并编辑第 {{.Line}} 行</a>
 {{end}}</details>{{end}}
 <script defer src="/workflow-connect.js"></script><p>提交或合并到默认分支后，可在<a href="/jobs">任务记录</a>查看实际执行设备。</p>

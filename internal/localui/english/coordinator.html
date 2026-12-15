@@ -96,7 +96,8 @@
       <p>On GitHub, create the App and choose <strong>Only select repositories</strong> to grant access. The private key stays on this computer.</p>
       <p class="muted">Administration read and write registers runners. Actions read and write enables scheduling, tests and retries.</p>
       <label><input type="checkbox" name="workflow_read" value="true"> Preview workflows and verify commits on other branches (Contents read)</label>
-      <label><input type="checkbox" name="variables_write" value="true"> Allow GitHub-hosted fallback later (Variables read and write)</label>
+      <label><input type="checkbox" name="smart_fallback_permissions" value="true"> Allow Smart Fallback later (Commit statuses read and write, Contents read)</label>
+      <label><input type="checkbox" name="variables_write" value="true"> Allow variable-based fallback later (Variables read and write)</label>
       <small>The App can change Actions variables in authorized repositories. Fallback stays off until enabled in each repository’s settings.</small>
       <button>Connect with GitHub</button>
       {{end}}
@@ -290,8 +291,28 @@
 <label><input type="checkbox" name="autoRetryRunnerLoss" {{if .AutoRetryRunnerLoss}}checked{{end}} aria-describedby="retry-hint"> Retry once on another device if a Runner goes offline</label>
 <input type="hidden" name="autoRetryRunnerLoss" value="off">
 <p class="muted" id="retry-hint">Enable this for jobs that can safely repeat from the beginning. If a device disconnects during the first attempt, Coordinator waits for the run to finish and a compatible device to become available before requesting a rerun. Code failures, test failures and interruptions with an unknown cause keep their original outcome. GitHub may also rerun dependent jobs. The token needs Actions read and write access.</p>
+<section class="workflow-options" aria-labelledby="smart-heading">
+  <h3 id="smart-heading">Smart Fallback</h3>
+  <label><input type="checkbox" name="smartFallback" {{if .SmartFallback}}checked{{end}} aria-describedby="smart-hint smart-cost"> Run locally when ready, otherwise use GitHub-hosted Linux</label>
+  <input type="hidden" name="smartFallback" value="off">
+  <p id="smart-hint">Grant the GitHub App or token read/write access to <strong>Commit statuses</strong> and read access to <strong>Contents</strong> on this private repository. No Variables access is needed. Verify and save, then update the workflow below.</p>
+  <p id="smart-cost" class="notice">Each routing job runs on <code>ubuntu-latest</code>. If Coordinator is offline, the PR is ineligible or a local runner is not ready in time, the test runs there too. Both jobs can use paid GitHub minutes.</p>
+  <details {{if .SmartFallback}}open{{end}}><summary>Add routing to your workflow</summary>
+    <p>Merge the example into <code>jobs</code>. Keep your existing job name, steps, dependencies, PR restrictions and branch filters. Only jobs that depend on <code>route</code> and use its output switch automatically. The default wait is 120 seconds.</p>
+    <p>Give each job or fully parallel matrix its own route. For multiple routes, set a unique key for each. Add the job’s existing dependencies to route too. Avoid delayed approvals and max-parallel. Reruns use GitHub.</p>
+    <label for="smart-yaml">Single job</label>
+    <textarea id="smart-yaml" readonly rows="9" spellcheck="false">{{.SmartExample}}</textarea>
+    {{template "copy-yaml" "smart-yaml"}}
+    <details><summary>Existing eight-job matrix</summary>
+      <p>Set <code>slots</code> to match the matrix size (1–16). Keep your existing <code>strategy</code>.</p>
+      <textarea id="smart-matrix" aria-label="Existing eight-job matrix" readonly rows="11" spellcheck="false">{{.SmartMatrix}}</textarea>
+      {{template "copy-yaml" "smart-matrix"}}
+    </details>
+    <p class="muted">To return to local runs, remove the routing job and its dependency and restore <code>runs-on: sparemill</code>. Turning off this switch alone leaves routed jobs on GitHub.</p>
+  </details>
+</section>
 <section class="workflow-options" aria-labelledby="hosted-heading">
-  <h3 id="hosted-heading">GitHub-hosted fallback</h3>
+  <h3 id="hosted-heading">GitHub-hosted fallback via repository variable</h3>
   <label><input type="checkbox" name="hostedFallback" {{if .HostedFallback}}checked{{end}} aria-describedby="hosted-hint hosted-cost"> Allow new jobs to use GitHub-hosted Linux when local capacity is unavailable</label>
   <input type="hidden" name="hostedFallback" value="off">
   <p id="hosted-hint">Keep <code>runs-on: sparemill</code> for local jobs. To opt in, grant your GitHub App or token <strong>Variables read and write</strong> for this repository. Choose a default architecture and defaults up to 2 vCPUs and 8192 MiB. With Auto Architecture, hosted jobs use x64. Enable fallback and click <strong>Verify and save</strong>. Coordinator creates the repository variable <code>SPAREMILL_HOSTED</code> if missing, sets it to <code>local</code> initially and manages it automatically. The workflow only reads it. Replace the <code>runs-on</code> line in eligible jobs, keeping event and branch checks.</p>

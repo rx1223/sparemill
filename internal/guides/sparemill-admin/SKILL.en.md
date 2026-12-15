@@ -52,6 +52,14 @@ To switch saved credentials for the selected repository, use `configure` with th
 - For Docker builds, add `--docker=true` to the selected repository's existing `configure` command with approval. Verify `docker` in `status --json`. This requires a compatible Runner and prepares rootless Docker and Buildx in every new VM for that repository. Keep host sockets and shared directories out of the guest. Use `--docker=false` to disable it.
 - Device capacity is shared across up to four concurrent VMs. The employee controls the limit. Use remaining capacity when assessing whether the next job fits.
 
+## Smart Fallback for the current job
+
+Use only for jobs approved to run on both the default VM and paid GitHub-hosted Linux. The routing job itself uses hosted minutes. Check that all commit status writers are trusted. For a new App, add `--smart-fallback-permissions` to `github connect`. For existing credentials, verify Contents read and Commit statuses read/write. Keep the current repository and VM settings and add `--smart-fallback=true` to `configure`. The repository variable is independent.
+
+Verify `smart_fallback` in `status --json`. Merge `smart_fallback_yaml` or `smart_fallback_matrix_yaml` into the approved workflow. Set `slots` to the parallel matrix size (1–16). Keep existing restrictions, steps and dependencies. Route after the same prerequisites as the job, without any subsequent approval or concurrency delay. Use a distinct route and `key` per consumer. Leave trusted branches off unless explicitly approved. Use `allow-pr: false` for immediate hosted PRs.
+
+Check the routing log and verify each shard started once. After handoff, never start a second copy of a queued job. To return to local-only execution, remove the route and its dependency and restore `runs-on: sparemill` before disabling Smart Fallback.
+
 ## Route future jobs to GitHub-hosted runners
 
 Keep `runs-on: sparemill` for local jobs. Fallback is off by default. Confirm approval for potential charges, a known `default_arch` and a default VM of at most 2 CPUs and 8 GiB. The App or PAT needs repository Variables read/write permission. For a new App, add `--variables-write` to `github connect --personal` or `github connect --org ORGANIZATION`.

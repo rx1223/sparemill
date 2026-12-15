@@ -50,6 +50,14 @@ description: 用余力管理端（SpareMill Coordinator）管理 GitHub 连接�
 - 经管理员同意，在当前仓库原有 `configure` 命令中加 `--docker=true`，用 `status --json` 核对 `docker`。需要支持该功能的 Runner。此仓库每台新 VM 都会准备无根 Docker 和 Buildx。不要挂载宿主机的套接字或共享目录。关闭用 `--docker=false`。
 - 同一设备最多可并发运行 4 台 VM，具体上限由员工设置。判断能否接下一单时查看设备剩余容量。
 
+## 为当前任务启用智能兜底
+
+只用于已获准在默认虚拟机和付费 GitHub 托管 Linux 上运行的任务。路由本身也消耗托管分钟。确认所有可写提交状态的账号都可信。新建 App 时给 `github connect` 加 `--smart-fallback-permissions`。已有凭据需核对 Contents 只读、Commit statuses 读写权限。保留仓库和虚拟机设置，在原有 `configure` 命令上加 `--smart-fallback=true`。仓库变量兜底独立配置。
+
+用 `status --json` 核对 `smart_fallback`。将 `smart_fallback_yaml` 或 `smart_fallback_matrix_yaml` 合并到已获准修改的工作流中，`slots` 应等于并行分片数（1–16）。保留原有限制、步骤和依赖，路由要等相同的前置依赖完成，之后不能再等待审批或并发额度。每个任务或并行矩阵各用独立路由和 `key`。不主动扩大可信分支范围。要让 PR 直接使用托管 Runner，设置 `allow-pr: false`。
+
+查看路由日志，确认每个分片只启动一次。交接后不要另启一份排队中的任务。恢复纯本地运行时，先移除路由和对应依赖，改回 `runs-on: sparemill`，再关闭智能兜底。
+
 ## 为后续任务启用 GitHub 托管兜底
 
 本地任务沿用 `runs-on: sparemill`。兜底默认关闭。先确认管理员同意可能产生的费用，`default_arch` 已确定，默认 VM 不超过 2 CPU 和 8 GiB。App 或 PAT 需要仓库 Variables 读写权限。新建 App 时可在 `github connect --personal` 或 `github connect --org ORGANIZATION` 后加 `--variables-write`。

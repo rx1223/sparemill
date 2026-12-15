@@ -1,6 +1,8 @@
 package localui
 
 var coordinatorEnglish = map[string]string{
+	"未能确认智能兜底信号已发布。任务可能改用 GitHub 托管。请检查网络和 GitHub App 或令牌的提交状态读写权限。":   "Could not confirm the Smart Fallback signal. Jobs may use GitHub-hosted runners. Check your network and the Commit statuses read and write permission for your GitHub App or token.",
+	"无法发布智能兜底就绪信号。请检查网络和 GitHub App 的提交状态读写权限。":                        "Could not publish a Smart Fallback readiness signal. Check your network and the GitHub App’s Commit statuses read and write permission.",
 	"该地址未通过本机身份检查。请确认 HTTPS 代理将设备请求转发到这台 Coordinator 的 8787 端口并保留请求头。": "This address did not reach this Coordinator. Check that your HTTPS proxy forwards requests to port 8787 on this computer and preserves request and response headers.",
 	"同一标签有未通过策略检查的排队任务。请先取消该任务或调整工作流标签。":                               "An ineligible job is queued with this label. Cancel that job or change the workflow labels first.",
 	"此 Runner 池暂无设备报告所选架构，请检查成员或选择其他架构":                                "No device in this Runner Pool reports the selected architecture. Check the pool or choose another architecture.",

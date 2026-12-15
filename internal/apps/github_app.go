@@ -149,10 +149,10 @@ func (c *control) startAppSetup(ctx context.Context, input string, preview bool)
 	if repo == "" {
 		return "", errors.New("请填写 github.com 私有仓库的首页、克隆地址或 owner/repo")
 	}
-	return c.startRegistration(ctx, pendingRegistration{Repository: repo}, preview, false)
+	return c.startRegistration(ctx, pendingRegistration{Repository: repo}, githubapp.RegistrationOptions{WorkflowRead: preview})
 }
 
-func (c *control) startRegistration(ctx context.Context, target pendingRegistration, preview, variables bool) (string, error) {
+func (c *control) startRegistration(ctx context.Context, target pendingRegistration, options githubapp.RegistrationOptions) (string, error) {
 	repo := target.Repository
 	c.mu.Lock()
 	if c.retired || c.draining {
@@ -203,9 +203,9 @@ func (c *control) startRegistration(ctx context.Context, target pendingRegistrat
 	var endpoint, manifest string
 	var err error
 	if target.AccountType != "" {
-		endpoint, manifest, err = githubapp.RegistrationForOwner(ctx, target.Organization, s.state, panelBase+"/github-app/return", hex.EncodeToString(suffix[:]), preview, variables)
+		endpoint, manifest, err = githubapp.RegistrationForOwner(ctx, target.Organization, s.state, panelBase+"/github-app/return", hex.EncodeToString(suffix[:]), options)
 	} else {
-		endpoint, manifest, err = githubapp.Registration(ctx, repo, s.state, panelBase+"/github-app/return", hex.EncodeToString(suffix[:]), preview)
+		endpoint, manifest, err = githubapp.Registration(ctx, repo, s.state, panelBase+"/github-app/return", hex.EncodeToString(suffix[:]), options.WorkflowRead)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

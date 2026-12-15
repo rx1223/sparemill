@@ -265,6 +265,7 @@ type demand struct {
 }
 
 type poolDemand struct {
+	smart           *smartRoute
 	key, arch       string
 	cpus, memoryMiB int
 	count           int
@@ -341,7 +342,7 @@ func (s *queueCursor) step(ctx context.Context, c *Coordinator, branch, arch str
 			if reason == "" && run.requiresTrust(branch) {
 				source = &run
 				for _, job := range jobs {
-					if item, ok := c.queueJob(run, job, arch); ok && item.PolicyReason == "" {
+					if item, ok := c.queueJob(run, job, arch); (ok && item.PolicyReason == "") || c.matchSmartRoute(run, job, arch) != nil {
 						reason, err = c.verifyTrust(ctx, run, &d.trust)
 						if err != nil {
 							if ctx.Err() != nil || errors.Is(err, errRateLimited) {
@@ -352,6 +353,9 @@ func (s *queueCursor) step(ctx context.Context, c *Coordinator, branch, arch str
 						break
 					}
 				}
+			}
+			if reason == "" && c.settings.SmartFallback {
+				c.addSmartRoutes(ctx, run, jobs, arch, d)
 			}
 			c.observeJobPage(run, jobs, arch, reason, source, s.seenJobs, d)
 			if len(jobs) == 100 {

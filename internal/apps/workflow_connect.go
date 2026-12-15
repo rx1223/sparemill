@@ -67,13 +67,17 @@ func (c *control) serveWorkflowConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	v := struct {
-		Catalog          coordinator.WorkflowCatalog
-		Review           coordinator.WorkflowReview
-		Rows             []previewRow
-		Page, Prev, Next int
-		Selected, Pasted bool
-		Err              string
+		Catalog                   coordinator.WorkflowCatalog
+		Review                    coordinator.WorkflowReview
+		Rows                      []previewRow
+		Page, Prev, Next          int
+		Selected, Pasted          bool
+		SmartExample, SmartMatrix string
+		Err                       string
 	}{}
+	if s.SmartFallback {
+		v.SmartExample, v.SmartMatrix = smartWorkflow(s.TrustedBranches, false), smartWorkflow(s.TrustedBranches, true)
+	}
 	q := r.URL.Query()
 	ctx, cancel := context.WithTimeout(r.Context(), 25*time.Second)
 	defer cancel()

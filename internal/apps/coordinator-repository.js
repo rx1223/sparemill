@@ -218,6 +218,7 @@
   const links = section.querySelector('#token-links');
   const retry = section.querySelector('[name="autoRetryRunnerLoss"]');
   const hosted = section.querySelector('[name="hostedFallback"]');
+  const smart = section.querySelector('[name="smartFallback"]');
   const workflowRead = section.querySelector('#token-workflow-read');
   const writeLink = section.querySelector('#token-with-smoke');
   const hint = section.querySelector('#token-hint');
@@ -248,7 +249,8 @@
       url.searchParams.set('administration', 'write');
       url.searchParams.set('actions', link.dataset.actions);
       if (hosted.checked) url.searchParams.set('actions_variables', 'write');
-      if (workflowRead.checked) url.searchParams.set('contents', 'read');
+      if (smart.checked) url.searchParams.set('statuses', 'write');
+      if (workflowRead.checked || smart.checked) url.searchParams.set('contents', 'read');
       link.href = url.href;
       chosen.textContent = slug;
     }
@@ -260,6 +262,7 @@
   repository.addEventListener('input', update);
   retry.addEventListener('change', update);
   hosted.addEventListener('change', update);
+  smart.addEventListener('change', update);
   workflowRead.addEventListener('change', update);
   window.addEventListener('pageshow', update);
   window.addEventListener('hashchange', revealSection);

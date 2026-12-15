@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rx1223/sparemill/internal/deviceapi"
+	"github.com/rx1223/sparemill/internal/githubapp"
 	"github.com/rx1223/sparemill/internal/protocol"
 )
 
@@ -43,7 +44,7 @@ func TestCoordinatorUpdateIdleAndRestore(t *testing.T) {
 	if _, err := h.current().startSmokeRun(ctx, "auto"); !errors.Is(err, errUpdatePending) {
 		t.Fatal("accepted smoke dispatch", err)
 	}
-	if _, err := h.onboard.startRegistration(ctx, pendingRegistration{AccountType: "personal"}, false, false); !errors.Is(err, errUpdatePending) {
+	if _, err := h.onboard.startRegistration(ctx, pendingRegistration{AccountType: "personal"}, githubapp.RegistrationOptions{}); !errors.Is(err, errUpdatePending) {
 		t.Fatal("accepted new GitHub setup", err)
 	}
 	checkCoordinatorDrain(t, h, 0, true)

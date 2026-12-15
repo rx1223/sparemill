@@ -174,7 +174,7 @@ In **Runner Pools**, create a pool, select paired devices and save it. Assign it
 
 Open **GitHub Connections**. You can choose repositories on GitHub without entering their addresses. Sign in to GitHub as someone who can create and install a private App for the intended owner. Coordinator receives the App ID and private key directly. If you already have a PEM file, [connect the existing App](#use-an-existing-github-app).
 
-1. On Mac, click **Connect with GitHub**. Choose **Personal account** to use the account signed in to your browser, or choose **Organization** and enter just the organization name, such as `acme` for `github.com/acme`. Optionally grant **Contents** read access for workflow previews. Request **Variables** read and write only if you plan to use [hosted fallback](#optional-github-hosted-fallback). Click **Continue to GitHub**. In the browser panel, choose the owner first, then click **Connect with GitHub**.
+1. On Mac, click **Connect with GitHub**. Choose **Personal account** to use the account signed in to your browser, or choose **Organization** and enter just the organization name, such as `acme` for `github.com/acme`. Optionally grant **Contents** read access for workflow previews. Request **Variables** read and write only for [repository variable fallback](#optional-github-hosted-fallback). Click **Continue to GitHub**. In the browser panel, choose the owner first, then click **Connect with GitHub**.
 2. GitHub opens with the App name filled in. Confirm access if GitHub asks. Check the owner and permissions, then click **Create GitHub App** for that owner. **Administration** read/write lets Coordinator register temporary runners. **Actions** read/write lets it check the queue, start smoke tests and request retries. **Metadata** is read-only.
 3. Choose **Only select repositories**, select the trusted private repositories you want to authorize, then click **Install**.
 4. Return to Coordinator. When verification finishes, the list of eligible private repositories opens. Select the repositories to enable, choose a Runner Pool and confirm. Authorization alone leaves every repository inactive. If you closed GitHub early, use **Continue Installation**. If you closed the list, use [Add Repositories](#manage-multiple-repositories) next to the connection.
@@ -236,6 +236,39 @@ Each waiting job has an action next to its reason. Open the affected workflow, s
 ### Optional GitHub-hosted fallback
 
 Keep `runs-on: sparemill` to run only on team devices. Existing architecture, VM size and `local-ci-*` labels keep working. To let an ordinary job use GitHub-hosted Linux when the pool has no capacity, opt in once per repository and job.
+
+#### Smart Fallback (source builds)
+
+Use this for tests that can run on both the repository’s default VM and `ubuntu-latest`. A small GitHub-hosted job waits up to 120 seconds for an online, idle local runner. If Coordinator is offline, the PR is ineligible or the wait expires, GitHub runs the tests on `ubuntu-latest`. Both the routing job and hosted tests can consume paid minutes. No `SPAREMILL_HOSTED` variable is needed.
+
+1. Give Coordinator’s GitHub App or fine-grained PAT **Contents** read and [**Commit statuses** read and write](https://docs.github.com/en/rest/commits/statuses) on the private repository. Approve updated installation permissions for an existing App. Only enable this where you trust everyone who can write commit statuses. The routing status signals readiness only. Keep the actual tests as required checks.
+2. Open **Repositories → Smart Fallback**, enable it, then **Verify and Save**. To run PRs locally, review [trusted branches and pull requests](#trusted-branches-and-pull-requests). To send every PR directly to GitHub, set `with: { allow-pr: false }` on `route`. When local PRs are disabled, the generated example already includes this setting. Copy it again after changing the policy.
+3. Copy the example from Coordinator. Merge `route` into your existing `jobs`, add it to the test’s `needs` and replace its `runs-on`. Keep the original job ID, permissions, conditions and steps. Give `route` the same upstream dependencies so it runs just before the test.
+
+```yaml
+jobs:
+  route:
+    permissions:
+      actions: read
+      statuses: read
+    uses: rx1223/sparemill/.github/workflows/route.yml@30f4aa8f9f9b594797199de7f9dfd1217a115176
+  test:
+    needs: route
+    runs-on: ${{ github.run_attempt == '1' && needs.route.outputs.runner || 'ubuntu-latest' }}
+    # Keep the existing steps here.
+```
+
+For **eight parallel shards**, add `with: { slots: 8 }` to `route`, retain the matrix and use this line for the test job.
+
+```yaml
+runs-on: ${{ github.run_attempt == '1' && fromJSON(needs.route.outputs.runners || '[]')[strategy.job-index] || 'ubuntu-latest' }}
+```
+
+- Use one route per job or parallel matrix. Set a distinct `key` for each route (1–16 lowercase letters or digits). Set `slots` to the matrix size (1–16) and tune `wait-seconds` (15–300). When the first runners are ready, each gets one unique label and remaining shards go to GitHub. Manual reruns use GitHub to avoid reusing expired labels.
+- The decision happens **before** GitHub queues the test. A late VM cannot start a second copy. A runner lost after handoff cannot be replaced by this route. Avoid approval gates, concurrency delays or `max-parallel` limits after routing because idle runners expire.
+- To return to local-only CI, remove `route` and its dependency, then restore `runs-on: sparemill`. Disabling only the Coordinator switch leaves routed workflows using GitHub.
+
+#### Repository variable fallback
 
 1. Grant the GitHub App installation or fine-grained PAT [Variables read and write](https://docs.github.com/en/rest/actions/variables) for the repository. New App registrations can request this permission separately. It lets the credential change other Actions variables too.
 2. In **Repositories**, select a default architecture or let a compatible device supply it. Set the default VM size within [GitHub's private Linux runner limits](https://docs.github.com/en/actions/reference/runners/github-hosted-runners) of 2 vCPUs and 8 GB. Enable **GitHub-hosted fallback** and click **Verify and Save**. Coordinator creates the repository Actions variable `SPAREMILL_HOSTED` if missing, sets it to `local` initially and manages it automatically. Use one Coordinator per repository.

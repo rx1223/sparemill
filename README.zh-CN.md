@@ -152,7 +152,7 @@ Mac 一体包内含 Multipass 1.17.2，组件可离线安装。检测到现有�
 
 在「GitHub 连接」中可以直接打开 GitHub 选择仓库，无需预填仓库地址。请用有权为目标账号创建和安装私有 GitHub App 的账号登录 GitHub。管理端会自动接收 App ID 和私钥。已有 PEM 私钥时可[连接已有 App](#连接已有-github-app)。
 
-1. 在 Mac 上打开「GitHub 连接 → 连接 GitHub」。选择「个人账号」会使用浏览器当前登录的账号。选择「组织」时只需填写组织名，例如组织地址为 `github.com/acme` 时填 `acme`。如需预览工作流，可勾选 Contents 只读权限。点击「前往 GitHub」。在浏览器面板中，先选择账号类型，再点击「连接 GitHub」。 只有计划使用[托管兜底](#可选的-github-托管兜底)时，才需要勾选 Variables 读写权限。
+1. 在 Mac 上打开「GitHub 连接 → 连接 GitHub」。选择「个人账号」会使用浏览器当前登录的账号。选择「组织」时只需填写组织名，例如组织地址为 `github.com/acme` 时填 `acme`。如需预览工作流，可勾选 Contents 只读权限。点击「前往 GitHub」。在浏览器面板中，先选择账号类型，再点击「连接 GitHub」。 只有计划使用[仓库变量兜底](#可选的-github-托管兜底)时，才需要勾选 Variables 读写权限。
 2. GitHub 页面已预填应用名称。如果 GitHub 要求确认访问权限，请按提示确认。核对仓库所有者和权限，再点击 **Create GitHub App** 为该组织或账号创建应用。管理端使用 **Administration** 读写权限注册临时 Runner，使用 **Actions** 读写权限查询队列、发起验收和重试任务。**Metadata** 为只读。
 3. 在 GitHub 选择 **Only select repositories**，勾选要授权的可信私库，点击 **Install**。
 4. 回到管理端，验证后会自动打开可用私库列表。勾选需要启用的仓库，选择 Runner 池并确认。仅完成 GitHub 授权不会自动启用任何仓库。中途关闭安装页时可点「继续安装」。关闭列表后也可点击对应连接旁的[添加仓库](#管理多个仓库)。
@@ -216,6 +216,39 @@ Mac 一体包内含 Multipass 1.17.2，组件可离线安装。检测到现有�
 ### 可选的 GitHub 托管兜底
 
 只在团队设备上运行时，继续用 `runs-on: sparemill` 即可。原有架构、规格和 `local-ci-*` 标签都兼容。普通任务如需在本地没有可用设备时使用 GitHub 托管 Linux，可按仓库和任务分别开启。
+
+#### 智能兜底（源码版）
+
+适用于既能在仓库默认虚拟机上运行，也能在 `ubuntu-latest` 上运行的测试。GitHub 先运行一个很小的路由任务，默认最多等 120 秒。管理端离线、PR 不符合条件或本地 Runner 未能及时就绪时，测试就交给 `ubuntu-latest`。路由和托管测试都可能消耗付费分钟。无需设置 `SPAREMILL_HOSTED`。
+
+1. 给管理端的 GitHub App 或细粒度 PAT 授予私库的 **Contents 只读**和 [**Commit statuses 读写**](https://docs.github.com/en/rest/commits/statuses)权限。已有 App 需要批准安装权限变更。只在信任所有能写提交状态的账号时开启。路由状态仅用于传递准备进度，合并前仍应要求实际测试通过。
+2. 进入「仓库 → 智能兜底」，开启后点「验证并保存」。希望本地执行 PR 时先了解[可信分支和 PR](#可信分支和-pr)。如果所有 PR 都应直接走 GitHub，给 `route` 加上 `with: { allow-pr: false }`。未开启可信分支时，生成的示例会自动带上这一项。更改策略后请重新复制示例。
+3. 从管理端复制示例。在已有 `jobs` 下新增 `route`，把它加入测试任务的 `needs`，替换该任务的 `runs-on`。保留任务 ID、权限、触发条件和步骤。已有前置依赖时，让 `route` 也等这些依赖完成，确保路由紧挨着测试执行。
+
+```yaml
+jobs:
+  route:
+    permissions:
+      actions: read
+      statuses: read
+    uses: rx1223/sparemill/.github/workflows/route.yml@30f4aa8f9f9b594797199de7f9dfd1217a115176
+  test:
+    needs: route
+    runs-on: ${{ github.run_attempt == '1' && needs.route.outputs.runner || 'ubuntu-latest' }}
+    # 在这里保留原有 steps。
+```
+
+已有 **8 个并行分片**时，给 `route` 加上 `with: { slots: 8 }`，保留原有矩阵，测试任务改用下面一行。
+
+```yaml
+runs-on: ${{ github.run_attempt == '1' && fromJSON(needs.route.outputs.runners || '[]')[strategy.job-index] || 'ubuntu-latest' }}
+```
+
+- 一个路由只供一个任务或一组并行分片使用。多个路由要分别设置不同的 `key`（1–16 位小写字母或数字）。`slots` 填分片数（1–16），`wait-seconds` 可调整为 15–300 秒。首批本地 Runner 就绪后，每台分到一个独立标签，其余分片直接交给 GitHub。手动重跑会走 GitHub，避免复用已过期的标签。
+- **在测试进入 GitHub 队列之前**决定去向。迟到的虚拟机不会再启动一份测试。交接后设备掉线不在此兜底范围内。空闲 Runner 会过期，路由后应避免人工审批、并发排队或 `max-parallel` 限制。
+- 恢复纯本地运行时，移除 `route` 和对应依赖，改回 `runs-on: sparemill`。仅关闭管理端开关会让仍在使用路由的工作流走 GitHub。
+
+#### 通过仓库变量兜底
 
 1. 给目标仓库的 GitHub App 或细粒度 PAT 授予 [Variables 读写权限](https://docs.github.com/en/rest/actions/variables)。新建 App 时可单独勾选。该权限也允许修改仓库的其他 Actions 变量。
 2. 在「仓库」选择默认架构，或由兼容设备自动推荐。默认规格不超过 [GitHub 私库标准 Linux 配置](https://docs.github.com/en/actions/reference/runners/github-hosted-runners)的 2 vCPU 和 8 GB。开启「GitHub 托管兜底」，点「验证并保存」。管理端会在仓库中自动创建缺失的 Actions 变量 `SPAREMILL_HOSTED`，先将其设为 `local`，之后自动维护。同一仓库只用一个管理端写入该变量。

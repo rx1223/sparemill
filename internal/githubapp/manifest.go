@@ -48,12 +48,20 @@ func Registration(ctx context.Context, repo, state, redirect, suffix string, pre
 		account.Type != "User" && account.Type != "Organization" {
 		return "", "", errors.New("无法确认仓库所有者，请检查地址和 GitHub 连接")
 	}
-	return registration(owner, account.Type == "Organization", state, redirect, suffix, preview, false)
+	return registration(owner, account.Type == "Organization", state, redirect, suffix, RegistrationOptions{WorkflowRead: preview})
+}
+
+// RegistrationOptions controls optional permissions in a new private App.
+// It never changes the permissions of an existing installation.
+type RegistrationOptions struct {
+	WorkflowRead   bool
+	VariablesWrite bool
+	SmartFallback  bool
 }
 
 // RegistrationForOwner uses GitHub's signed-in account when organization is
 // empty. GitHub verifies the owner during conversion, before installation.
-func RegistrationForOwner(ctx context.Context, organization, state, redirect, suffix string, preview, variables bool) (string, string, error) {
+func RegistrationForOwner(ctx context.Context, organization, state, redirect, suffix string, options RegistrationOptions) (string, string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", "", err
 	}
@@ -63,19 +71,22 @@ func RegistrationForOwner(ctx context.Context, organization, state, redirect, su
 	if redirect != manifestCallback || state == "" {
 		return "", "", errConversion
 	}
-	return registration(organization, organization != "", state, redirect, suffix, preview, variables)
+	return registration(organization, organization != "", state, redirect, suffix, options)
 }
 
-func registration(owner string, organization bool, state, redirect, suffix string, preview, variables bool) (string, string, error) {
+func registration(owner string, organization bool, state, redirect, suffix string, options RegistrationOptions) (string, string, error) {
 	endpoint := "https://github.com/settings/apps/new"
 	if organization {
 		endpoint = "https://github.com/organizations/" + owner + "/settings/apps/new"
 	}
 	permissions := map[string]string{"administration": "write", "actions": "write"}
-	if variables {
+	if options.VariablesWrite {
 		permissions["actions_variables"] = "write"
 	}
-	if preview {
+	if options.SmartFallback {
+		permissions["statuses"] = "write"
+	}
+	if options.WorkflowRead || options.SmartFallback {
 		permissions["contents"] = "read"
 	}
 	name := owner

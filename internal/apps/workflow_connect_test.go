@@ -49,6 +49,18 @@ func TestWorkflowPageShowsCopyAndExactGitHubEditor(t *testing.T) {
 			t.Fatal(s)
 		}
 	}
+	if strings.Contains(out.String(), "route.yml@") {
+		t.Fatal("smart route suggested without opt-in")
+	}
+	v["SmartExample"], v["SmartMatrix"] = smartWorkflow(false, false), smartWorkflow(false, true)
+	out.Reset()
+	if err := workflowConnectPage.ExecuteTemplate(&out, "page", v); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(out.String(), "route.yml@") != 2 || !strings.Contains(out.String(), "slots: 8") ||
+		!strings.Contains(out.String(), "以下单行配置不使用智能兜底") {
+		t.Fatal("smart examples should precede separate single-line alternatives")
+	}
 	job.PinnedArch = "x64"
 	row = workflowRow(job, "arm64", ready)
 	if row.Suggested.Label != "sparemill-x64" || !row.Suggested.Ready || len(row.Options) != 0 {

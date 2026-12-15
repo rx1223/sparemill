@@ -491,5 +491,7 @@ func (h *repositoryHub) startConnection(ctx context.Context, f map[string]string
 	if kind == "organization" && !githubapp.ValidOwner(org) {
 		return "", errors.New("请填写有效的 GitHub 组织名（无需仓库地址）")
 	}
-	return h.onboard.startRegistration(ctx, pendingRegistration{AccountType: kind, Organization: org}, read, f["variables_write"] == "true")
+	return h.onboard.startRegistration(ctx, pendingRegistration{AccountType: kind, Organization: org}, githubapp.RegistrationOptions{
+		WorkflowRead: read, VariablesWrite: f["variables_write"] == "true", SmartFallback: f["smart_fallback_permissions"] == "true",
+	})
 }

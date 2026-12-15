@@ -107,7 +107,9 @@ type trustChecks struct {
 	heads   map[string]string
 }
 
-// verifyTrust is only called for structurally eligible non-default runs. For
+const missingBranchAccess = "无法读取分支提交，请确认具有 Contents 读取权限。"
+
+// verifyTrust checks eligible non-default runs and all smart routes. For
 // PRs, Actions already supplies the head and base repo IDs, refs and head SHA.
 // Push and dispatch event metadata can also describe a tag. Require a live
 // branch at the exact commit before giving those events capacity.
@@ -146,9 +148,16 @@ func (c *Coordinator) verifyTrust(ctx context.Context, r workflowRun, checks *tr
 		for i := range parts {
 			parts[i] = url.PathEscape(parts[i])
 		}
-		err := c.api.request(ctx, "GET", "/git/ref/heads/"+strings.Join(parts, "/"), nil, &head)
+		refs := &c.api
+		if c.settings.SmartFallback {
+			var err error
+			if _, refs, err = c.smartAPIs(); err != nil {
+				return missingBranchAccess, err
+			}
+		}
+		err := refs.request(ctx, "GET", "/git/ref/heads/"+strings.Join(parts, "/"), nil, &head)
 		if err != nil && !errors.Is(err, apiStatus(404)) {
-			return "无法读取分支提交，请确认具有 Contents 读取权限。", err
+			return missingBranchAccess, err
 		}
 		if err == nil && head.Ref == "refs/heads/"+r.HeadBranch && head.Object.Type == "commit" {
 			sha = head.Object.SHA

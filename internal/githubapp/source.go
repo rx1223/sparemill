@@ -329,3 +329,17 @@ func (s *Source) VariableSource() *Source {
 	return &Source{app: s.app, installationID: s.installationID, repository: s.repository,
 		permissions: map[string]string{"metadata": "read", "actions_variables": "write"}}
 }
+
+// StatusSource uses a separate, repository-scoped installation token. Only
+// commit status publishing needs this optional permission.
+func (s *Source) StatusSource() *Source {
+	return &Source{app: s.app, installationID: s.installationID, repository: s.repository,
+		permissions: map[string]string{"metadata": "read", "statuses": "write"}}
+}
+
+// BranchSource checks a ref without inheriting any administration grants.
+// Existing connections may have been added before Contents read was granted.
+func (s *Source) BranchSource() *Source {
+	return &Source{app: s.app, installationID: s.installationID, repository: s.repository,
+		permissions: map[string]string{"metadata": "read", "contents": "read"}}
+}

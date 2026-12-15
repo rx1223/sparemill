@@ -27,7 +27,7 @@ func Help(role string, english bool) string {
 	common := "  status\n  connection pause|resume|switch|disconnect --id ID\n  skills show | prompts | install --dir DIR\n  service stop\n"
 	commands := "  diagnostics\n  pair --url URL --name NAME --code-stdin [--add]\n  reserve --cpu N --memory 8GiB [--only-on-ac=true|false] [--idle-only=true|false] [--max-runners 1-4] [--schedule off|daily@HH:MM-HH:MM|weekdays@HH:MM-HH:MM]\n  start | pause [--for 1h | --until tomorrow|RFC3339]\n"
 	if role == "coordinator" {
-		commands = `  github connect (--personal | --org ORGANIZATION) [--workflow-read] [--variables-write]
+		commands = `  github connect (--personal | --org ORGANIZATION) [--workflow-read] [--variables-write] [--smart-fallback-permissions]
   github connect --repo OWNER/REPO [--workflow-read]
   github cancel
   github inspect --identifier APP_OR_CLIENT_ID --pem-stdin
@@ -42,7 +42,7 @@ func Help(role string, english bool) string {
   pool update --id POOL_ID --name NAME (--device DEVICE_ID ... | --empty)
   pool assign --repo OWNER/REPO --pool POOL_ID|all|none
   pool delete --id POOL_ID
-  configure --repo OWNER/REPO --cpu N --memory 3GiB [--auth app|pat] [--token-stdin] [--default-arch auto|arm64|x64] [--auto-retry-runner-loss=true|false] [--trusted-branches=true|false] [--docker=true|false] [--hosted-fallback=true|false]
+  configure --repo OWNER/REPO --cpu N --memory 3GiB [--auth app|pat] [--token-stdin] [--default-arch auto|arm64|x64] [--auto-retry-runner-loss=true|false] [--trusted-branches=true|false] [--docker=true|false] [--hosted-fallback=true|false] [--smart-fallback=true|false]
   queue | devices | revoke --id DEVICE_ID
   invite [--count N | --recipient NAME ...] | invites
   invite-reissue --id INVITE_ID | invite-revoke --id INVITE_ID
@@ -61,9 +61,11 @@ func Help(role string, english bool) string {
 		if english {
 			intro += "\nUse --pem-stdin with a pipe or file redirection (UTF-8, 32 KiB max). The private key grants access to all installations of its App."
 			intro += "\nUse --trusted-branches=true only if you trust everyone with write access. Same-repository PRs into the default branch can run before review. Pushes and manual runs on other branches also need Contents read access."
+			intro += "\nUse --smart-fallback-permissions for a new GitHub App. Smart Fallback needs Commit statuses read/write and Contents read. After --smart-fallback=true, merge smart_fallback_yaml from status --json into the workflow. Routing and hosted tests can consume paid minutes."
 		} else {
 			intro += "\n使用 --pem-stdin 从管道或文件重定向读取 UTF-8 私钥（最大 32 KiB）。私钥可用于此 App 的全部安装。"
 			intro += "\n仅在信任所有有写权限的人时开启 --trusted-branches=true。同仓且目标为默认分支的 PR 在审核前即可运行。其他分支的推送和手动运行还需 Contents 只读权限。"
+			intro += "\n新建 GitHub App 时可加 --smart-fallback-permissions。智能兜底需要 Commit statuses 读写和 Contents 只读权限。使用 --smart-fallback=true 后，将 status --json 中的 smart_fallback_yaml 合并到工作流。路由和托管测试都可能消耗付费分钟。"
 		}
 	}
 	return "sparemill-" + role + " [--data-dir DIR] [COMMAND] [--json]\n\n" + intro + "\n" + common + commands
@@ -235,6 +237,7 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 		repo := f.String("repo", "", "")
 		preview := f.Bool("workflow-read", false, "")
 		variables := f.Bool("variables-write", false, "")
+		smartPermissions := f.Bool("smart-fallback-permissions", false, "")
 		if err := read(); err != nil {
 			return op, err
 		}
@@ -244,10 +247,13 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 			op.body["account_type"] = "personal"
 		case !*personal && singleItem(*org) && !strings.Contains(*org, "/") && *repo == "":
 			op.body["account_type"], op.body["organization"] = "organization", *org
-		case !*variables && !*personal && *org == "" && singleItem(*repo):
+		case !*variables && !*smartPermissions && !*personal && *org == "" && singleItem(*repo):
 			op.body["repository"] = *repo
 		default:
 			return op, errors.New("命令参数无效，请查看 --help")
+		}
+		if *smartPermissions {
+			op.body["smart_fallback_permissions"] = true
 		}
 		if *variables {
 			op.body["variables_write"] = true
@@ -403,7 +409,7 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 		memory := f.String("memory", "", "")
 		var repo, defaultArch, authMode string
 		var fromStdin bool
-		var onlyOnAC, idleOnly, autoRetry, trustedBranches, docker, hosted bool
+		var onlyOnAC, idleOnly, autoRetry, trustedBranches, docker, hosted, smart bool
 		var maxRunners int
 		var schedule string
 		if name == "configure" {
@@ -415,6 +421,7 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 			f.BoolVar(&trustedBranches, "trusted-branches", false, "")
 			f.BoolVar(&docker, "docker", false, "")
 			f.BoolVar(&hosted, "hosted-fallback", false, "")
+			f.BoolVar(&smart, "smart-fallback", false, "")
 		} else {
 			f.BoolVar(&onlyOnAC, "only-on-ac", false, "")
 			f.BoolVar(&idleOnly, "idle-only", false, "")
@@ -468,6 +475,8 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 				op.body["max_runners"] = maxRunners
 			case "docker":
 				op.body["docker"] = docker
+			case "smart-fallback":
+				op.body["smart_fallback"] = smart
 			case "hosted-fallback":
 				op.body["hosted_fallback"] = hosted
 			case "idle-only":

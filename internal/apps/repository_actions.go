@@ -425,22 +425,23 @@ func (h *repositoryHub) serveConnections(w http.ResponseWriter, r *http.Request)
 	fields := map[string]string{}
 	if isCLI {
 		var in struct {
-			Identifier     string  `json:"identifier"`
-			PEM            string  `json:"pem"`
-			InstallationID string  `json:"installation_id"`
-			ID             string  `json:"id"`
-			Action         string  `json:"action"`
-			Repository     string  `json:"repository"`
-			AccountType    string  `json:"account_type"`
-			Organization   string  `json:"organization"`
-			Repositories   string  `json:"repositories"`
-			AuthMode       string  `json:"auth_mode"`
-			Token          string  `json:"token"`
-			PoolID         string  `json:"pool_id"`
-			Name           string  `json:"name"`
-			Devices        *string `json:"devices"`
-			VariablesWrite bool    `json:"variables_write"`
-			WorkflowRead   bool    `json:"workflow_read"`
+			Identifier               string  `json:"identifier"`
+			PEM                      string  `json:"pem"`
+			InstallationID           string  `json:"installation_id"`
+			ID                       string  `json:"id"`
+			Action                   string  `json:"action"`
+			Repository               string  `json:"repository"`
+			AccountType              string  `json:"account_type"`
+			Organization             string  `json:"organization"`
+			Repositories             string  `json:"repositories"`
+			AuthMode                 string  `json:"auth_mode"`
+			Token                    string  `json:"token"`
+			PoolID                   string  `json:"pool_id"`
+			Name                     string  `json:"name"`
+			Devices                  *string `json:"devices"`
+			VariablesWrite           bool    `json:"variables_write"`
+			SmartFallbackPermissions bool    `json:"smart_fallback_permissions"`
+			WorkflowRead             bool    `json:"workflow_read"`
 		}
 		err = decodeCLIRequest(w, r, &in, path == "/github-cancel")
 		fields = map[string]string{"id": in.ID, "action": in.Action, "repository": in.Repository, "repositories": in.Repositories, "auth_mode": in.AuthMode, "token": in.Token, "pool_id": in.PoolID, "name": in.Name}
@@ -448,6 +449,9 @@ func (h *repositoryHub) serveConnections(w http.ResponseWriter, r *http.Request)
 		fields["account_type"], fields["organization"] = in.AccountType, in.Organization
 		if in.Devices != nil {
 			fields["devices"] = *in.Devices
+		}
+		if in.SmartFallbackPermissions {
+			fields["smart_fallback_permissions"] = "true"
 		}
 		if in.VariablesWrite {
 			fields["variables_write"] = "true"
