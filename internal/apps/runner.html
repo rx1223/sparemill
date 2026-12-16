@@ -18,6 +18,16 @@
     {{if eq .WarmError "image"}}<p role="status" class="notice">预热镜像准备失败。Runner 仍可按需启动任务。</p>{{end}}
     {{if eq .WarmError "capacity"}}<p role="status" class="muted">预热池正在等待可用共享资源。</p>{{end}}
     {{end}}
+    {{if and .SmartSharing .SmartSupported .CapacityKnown}}
+    <div>
+      <strong>智能共享</strong>
+      <div class="row">
+        <span>共享上限 {{.MaxCPUs}} vCPU · {{printf "%.1f" .MaxGiB}} GiB</span>
+        {{if .SmartActive}}<span>当前可用 <strong>{{.OfferCPUs}} vCPU · {{printf "%.1f" .OfferGiB}} GiB</strong></span>{{end}}
+      </div>
+      {{if .SharingReason}}<p class="muted">{{.SharingReason}}</p>{{end}}
+    </div>
+    {{end}}
     {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
   </div>
   <p id="activity-unavailable" class="muted" role="status" hidden>暂时无法读取本机运行状态，正在重试。</p>
@@ -138,9 +148,24 @@
 <details class="card" id="runner-resources">
   <summary>资源设置{{if and .Paired .CapacityKnown}} · 保留 {{.ReserveCPUs}} 个 CPU 和 {{printf "%.1f" .ReserveGiB}} GiB 内存{{end}}</summary>
   {{if .CapacityKnown}}
-  <p>这台电脑共有 {{.CPUs}} 个逻辑 CPU 和约 {{printf "%.1f" .TotalGiB}} GiB 内存。按当前设置及可用内存，可提供 {{.OfferCPUs}} 个 vCPU 和约 {{printf "%.1f" .OfferGiB}} GiB 内存。</p>
+  <div id="resource-capacity">
+    {{if and .SmartSharing .SmartSupported (not .SmartActive)}}
+    <p>智能共享上限 {{.MaxCPUs}} vCPU · {{printf "%.1f" .MaxGiB}} GiB。开始共享后会显示实时可用资源。</p>
+    {{else}}
+    <p>这台电脑共有 {{.CPUs}} 个逻辑 CPU 和约 {{printf "%.1f" .TotalGiB}} GiB 内存。按已保存的设置，目前可共享 {{.OfferCPUs}} 个 vCPU 和约 {{printf "%.1f" .OfferGiB}} GiB 内存。</p>
+    {{end}}
+    {{if .SharingReason}}<p class="muted">{{.SharingReason}}</p>{{end}}
+  </div>
   <form method="post" action="/settings">
     <input type="hidden" name="revision" value="{{.ReserveRevision}}">
+    {{if or .SmartSupported .SmartSharing}}
+    <label>共享模式<select name="smart_sharing">
+      <option value="false" {{if not .SmartSharing}}selected{{end}}>固定</option>
+      <option value="true" {{if .SmartSharing}}selected{{end}} {{if not .SmartSupported}}disabled{{end}}>智能</option>
+    </select></label>
+    {{if .SmartSupported}}<p class="muted">开启智能共享后，电脑繁忙时会减少或暂停接单，负载降低后自动恢复。正在运行的任务保留原来的资源。</p>
+    {{else}}<p class="notice">当前版本不支持智能共享，请选择固定模式继续共享。</p>{{end}}
+    {{end}}
     <div class="row">
       <label>保留 CPU 数<input name="cpus" type="number" min="0" max="{{.CPUs}}" value="{{.ReserveCPUs}}" required></label>
       <label>保留内存（GiB）<input name="memoryGiB" type="number" min="0" max="{{.TotalGiB}}" value="{{.ReserveGiB}}" step="any" required></label>

@@ -152,5 +152,20 @@ enum RunnerModelChecks {
         pool.update(RunnerPolicy(["max_runners": 3, "warm_pool": 2]))
         precondition(pool.conflict && pool.draft.slots == 1 && pool.draft.warmPool == 0)
         print("Concurrent VM summary and Warm Pool settings passed.")
+        let smart = RunnerResourceEdits()
+        smart.sync(state)
+        precondition(!smart.draft.smart && !smart.hasChanges)
+        smart.draft.smart = true
+        smart.sync(state.merging(["sharing_reason": "New sample"]) { _, next in next })
+        precondition(smart.draft.smart && smart.hasChanges)
+        var savedSmart = state
+        savedSmart["smart_sharing"] = true
+        smart.sync(savedSmart)
+        precondition(smart.draft.smart && !smart.hasChanges)
+        smart.draft.cpu = 3
+        smart.cpuText = "3"
+        smart.sync(state)
+        precondition(!smart.draft.smart && smart.draft.cpu == 3 && smart.hasChanges)
+        print("Smart Sharing draft, save and concurrent edits passed.")
     }
 }

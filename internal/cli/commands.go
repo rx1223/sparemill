@@ -25,7 +25,7 @@ var ErrReported = errors.New("command failed")
 
 func Help(role string, english bool) string {
 	common := "  status\n  connection pause|resume|switch|disconnect --id ID\n  skills show | prompts | install --dir DIR\n  service stop\n"
-	commands := "  diagnostics\n  pair --url URL --name NAME --code-stdin [--add]\n  reserve --cpu N --memory 8GiB [--only-on-ac=true|false] [--idle-only=true|false] [--max-runners 1-4] [--warm-pool 0-4] [--schedule off|daily@HH:MM-HH:MM|weekdays@HH:MM-HH:MM]\n  start | pause [--for 1h | --until tomorrow|RFC3339]\n"
+	commands := "  diagnostics\n  pair --url URL --name NAME --code-stdin [--add]\n  reserve --cpu N --memory 8GiB [--only-on-ac=true|false] [--idle-only=true|false] [--smart-sharing=true|false] [--max-runners 1-4] [--warm-pool 0-4] [--schedule off|daily@HH:MM-HH:MM|weekdays@HH:MM-HH:MM]\n  start | pause [--for 1h | --until tomorrow|RFC3339]\n"
 	if role == "coordinator" {
 		commands = `  github connect (--personal | --org ORGANIZATION) [--workflow-read] [--variables-write] [--smart-fallback-permissions]
   github connect --repo OWNER/REPO [--workflow-read]
@@ -416,7 +416,7 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 		memory := f.String("memory", "", "")
 		var repo, defaultArch, authMode string
 		var fromStdin bool
-		var onlyOnAC, idleOnly, autoRetry, trustedBranches, docker, hosted, smart bool
+		var onlyOnAC, idleOnly, smartSharing, autoRetry, trustedBranches, docker, hosted, smart bool
 		var maxRunners, warmPool int
 		var schedule string
 		if name == "configure" {
@@ -432,6 +432,7 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 		} else {
 			f.BoolVar(&onlyOnAC, "only-on-ac", false, "")
 			f.BoolVar(&idleOnly, "idle-only", false, "")
+			f.BoolVar(&smartSharing, "smart-sharing", false, "")
 			f.IntVar(&maxRunners, "max-runners", 1, "")
 			f.IntVar(&warmPool, "warm-pool", 0, "")
 			f.StringVar(&schedule, "schedule", "", "")
@@ -489,6 +490,8 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 				op.body["smart_fallback"] = smart
 			case "hosted-fallback":
 				op.body["hosted_fallback"] = hosted
+			case "smart-sharing":
+				op.body["smart_sharing"] = smartSharing
 			case "idle-only":
 				op.body["idle_only"] = idleOnly
 			case "schedule":

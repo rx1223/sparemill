@@ -98,6 +98,7 @@ func darwinAvailable(stats string) (int, error) {
 
 // Resources defines how much the employee keeps and when new jobs can start.
 type Resources struct {
+	SmartSharing     bool `json:",omitempty"`
 	ReserveCPUs      int
 	ReserveMemoryMiB int
 	WarmPool         int // Target idle VMs, zero is opt-out.

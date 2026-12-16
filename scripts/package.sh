@@ -68,10 +68,8 @@ for arch in arm64 x64; do
       -o "$bundle/Contents/MacOS/sparemill-desktop"
     cp "$stage/$role.icns" "$bundle/Contents/Resources/AppIcon.icns"
     cp "scripts/macos/icons/$role-menu.svg" "$bundle/Contents/Resources/MenuIcon.svg"
-    # Only Coordinator uses Security.framework to access GitHub App keys.
-    cgo=0
-    if [[ $role == coordinator ]]; then cgo=1; fi
-    CGO_ENABLED=$cgo GOOS=darwin GOARCH=$goarch CC=clang MACOSX_DEPLOYMENT_TARGET=14.0 \
+    # Both roles use native frameworks (Keychain or host pressure sensors).
+    CGO_ENABLED=1 GOOS=darwin GOARCH=$goarch CC=clang MACOSX_DEPLOYMENT_TARGET=14.0 \
       CGO_CFLAGS="-arch $macarch" CGO_LDFLAGS="-arch $macarch" \
       go build -trimpath -buildvcs=false -ldflags='-s -w -B gobuildid' -o "$bundle/Contents/MacOS/$exe" "./cmd/$role"
     # macOS Local Network privacy identifies the responsible app by its Mach-O UUID.

@@ -51,6 +51,7 @@ type runnerApp struct {
 	ctx  context.Context
 	dir  string
 	host runnerHost
+	load worker.LoadMonitor
 
 	// Serialize GUI and CLI operations, including pairing and settings writes.
 	actions          sync.Mutex
@@ -124,7 +125,8 @@ func newRunner(ctx context.Context, dir string, host runnerHost) (http.Handler, 
 	if prefs.Token != "" || worker.HasVMJournal(dir) {
 		a.beginRecovery()
 	}
-	a.wg.Add(2)
+	a.wg.Add(3)
+	go a.monitorLoad()
 	go a.reportPresence()
 	go a.resumeWhenDue()
 	mux := http.NewServeMux()
@@ -374,12 +376,12 @@ func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, ad
 
 // Compare only durable resource preferences. A heartbeat or a VM transition
 // must not invalidate an employee's edit, and no device identity is needed.
-func runnerReserveRevision(cpu, memory, slots, warm int, ac, idle bool, schedule string) string {
-	return fmt.Sprintf("%d/%d/%d/%d/%t/%t/%s", cpu, memory, slots, warm, ac, idle, schedule)
+func runnerReserveRevision(cpu, memory, slots, warm int, ac, idle, smart bool, schedule string) string {
+	return fmt.Sprintf("%d/%d/%d/%d/%t/%t/%t/%s", cpu, memory, slots, warm, ac, idle, smart, schedule)
 }
 
 func (s runnerSnapshot) reserveRevision() string {
-	return runnerReserveRevision(s.ReserveCPU, s.ReserveMemoryMiB, s.MaxRunners, s.WarmPool, s.OnlyOnAC, s.IdleOnly, s.Schedule)
+	return runnerReserveRevision(s.ReserveCPU, s.ReserveMemoryMiB, s.MaxRunners, s.WarmPool, s.OnlyOnAC, s.IdleOnly, s.SmartSharing, s.Schedule)
 }
 
 func (a *runnerApp) savedReserveRevision() string {
@@ -388,7 +390,7 @@ func (a *runnerApp) savedReserveRevision() string {
 	// An unpaired or temporarily paused worker may have prewarming disabled
 	// at runtime while the saved user preference is still enabled.
 	r := a.prefs.Resources
-	return runnerReserveRevision(r.ReserveCPUs, r.ReserveMemoryMiB, r.Limit(), r.WarmPool, r.OnlyOnAC, r.IdleOnly, r.Window.String())
+	return runnerReserveRevision(r.ReserveCPUs, r.ReserveMemoryMiB, r.Limit(), r.WarmPool, r.OnlyOnAC, r.IdleOnly, r.SmartSharing, r.Window.String())
 }
 
 func (a *runnerApp) settings(r *http.Request) error {
@@ -422,6 +424,14 @@ func (a *runnerApp) settings(r *http.Request) error {
 		value := r.PostForm.Get("idleOnly") == "on"
 		policy.IdleOnly = &value
 	}
+	if r.PostForm.Has("smart_sharing") {
+		value := r.PostForm.Get("smart_sharing")
+		if value != "true" && value != "false" {
+			return errors.New("请选择智能或固定共享模式")
+		}
+		smart := value == "true"
+		policy.SmartSharing = &smart
+	}
 	if r.PostForm.Has("scheduleDays") {
 		value := r.PostForm.Get("scheduleDays")
 		if value != "off" {
@@ -433,11 +443,12 @@ func (a *runnerApp) settings(r *http.Request) error {
 }
 
 type admissionEdits struct {
-	MaxRunners *int    `json:"max_runners"`
-	WarmPool   *int    `json:"warm_pool"`
-	OnlyOnAC   *bool   `json:"only_on_ac"`
-	IdleOnly   *bool   `json:"idle_only"`
-	Schedule   *string `json:"schedule"`
+	MaxRunners   *int    `json:"max_runners"`
+	WarmPool     *int    `json:"warm_pool"`
+	OnlyOnAC     *bool   `json:"only_on_ac"`
+	IdleOnly     *bool   `json:"idle_only"`
+	SmartSharing *bool   `json:"smart_sharing"`
+	Schedule     *string `json:"schedule"`
 }
 
 var errMaxRunners = errors.New("并发任务数须为 1 到 4 之间的整数")
@@ -512,6 +523,12 @@ func (a *runnerApp) reserve(cores int, memoryMiB float64, policy admissionEdits)
 	if policy.IdleOnly != nil {
 		p.IdleOnly = *policy.IdleOnly
 	}
+	if policy.SmartSharing != nil {
+		if *policy.SmartSharing && !worker.SmartSupported() {
+			return errors.New("当前版本不支持智能共享，请使用固定模式")
+		}
+		p.SmartSharing = *policy.SmartSharing
+	}
 	if policy.Schedule != nil {
 		p.Window, err = worker.ParseTimeWindow(*policy.Schedule)
 		if err != nil {
@@ -580,7 +597,7 @@ func (a *runnerApp) startSharing(ctx context.Context) error {
 	a.changed()
 	a.status = worker.Status{State: "connecting", Message: "正在连接协调端"}
 	a.resourcesChanged = make(chan struct{}, 1)
-	cfg := worker.Config{StateDir: a.dir, Resources: a.currentResources, ResourcesChanged: a.resourcesChanged, Drain: a.drain}
+	cfg := worker.Config{StateDir: a.dir, Load: &a.load, Resources: a.currentResources, ResourcesChanged: a.resourcesChanged, Drain: a.drain}
 	if p.ResumeAt != nil {
 		cfg.OnReady = func() error { return a.consumeTimedPause(p.ResumeAt) }
 	} else if a.resumePendingLocked() {
@@ -666,12 +683,22 @@ func (a *runnerApp) beginRecovery() {
 	}()
 }
 
+func (s runnerSnapshot) sharingReason() string {
+	if s.Sharing == nil || s.Sharing.Reason == "" {
+		return ""
+	}
+	return localui.SharingReason(s.Sharing.Reason)
+}
+
 type runnerView struct {
 	LocalActivity                                                   localui.RunnerActivity
 	MaxRunners, WarmPool                                            int
 	ReserveRevision                                                 string
 	Connections                                                     []runnerConnectionView
-	IdleOnly                                                        bool
+	IdleOnly, SmartSharing, SmartSupported, SmartActive             bool
+	SharingReason                                                   string
+	MaxCPUs                                                         int
+	MaxGiB                                                          float64
 	Window                                                          worker.TimeWindow
 	ResumeLabel                                                     string
 	MultipassState                                                  string
@@ -692,6 +719,8 @@ func (a *runnerApp) render(w http.ResponseWriter, code int, message, saved strin
 		window.Start, window.End = "18:00", "08:00"
 	}
 	v := runnerView{LocalActivity: s.LocalActivity, MaxRunners: s.MaxRunners, WarmPool: s.WarmPool, ReserveRevision: s.reserveRevision(), Connections: s.Connections, IdleOnly: s.IdleOnly, Window: window,
+		SmartSharing: s.SmartSharing, SmartSupported: s.SmartSupported, SmartActive: s.Sharing != nil, SharingReason: s.sharingReason(),
+		MaxCPUs: max(0, s.TotalCPU-s.ReserveCPU), MaxGiB: float64(max(0, s.TotalMemoryMiB-s.ReserveMemoryMiB)) / 1024,
 		MultipassState: s.MultipassState, MacOS: runtime.GOOS == "darwin",
 		ResumeLabel: resumeLabel(s.ResumeAt),
 		Name:        s.Name, URL: s.CoordinatorURL, Error: message, Message: s.Message,
@@ -715,7 +744,7 @@ func (a *runnerApp) render(w http.ResponseWriter, code int, message, saved strin
 	case "accepting":
 		v.State = "正在等待任务"
 		switch s.Activity {
-		case protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule, "waiting_for_capacity", "waiting_for_connection":
+		case protocol.WaitingForLoad, protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule, "waiting_for_capacity", "waiting_for_connection":
 			v.State = "共享已开启 · 等待接单条件"
 		case "connecting":
 			v.State = "正在连接"
@@ -757,6 +786,23 @@ func (a *runnerApp) changed() {
 	case a.pauseChanged <- struct{}{}:
 	default:
 	}
+}
+
+func (a *runnerApp) monitorLoad() {
+	defer a.wg.Done()
+	a.load.Run(a.ctx, a.dir, func() bool {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		return a.phase == "share" && a.prefs.SmartSharing && a.prefs.enabled() && !a.closed
+	}, func() {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		select {
+		case a.resourcesChanged <- struct{}{}:
+		default:
+		}
+		a.changed()
+	})
 }
 
 func (a *runnerApp) reportPresence() {
@@ -805,13 +851,17 @@ func (a *runnerApp) updatePresence() {
 			h.State = offerState
 		}
 	}
-	if h.State == "available" && (offerState == "waiting" || offerState == "waiting_for_capacity") {
+	offer := h.State == "available" && (offerState == "waiting" || offerState == "waiting_for_capacity")
+	if offer || (p.SmartSharing && phase == "share") {
 		logical, total, available, err := worker.Capacity()
-		if err == nil {
-			h.CPUs, h.MemoryMiB = worker.Remaining(logical, total, available, p.Resources, status.ForClaim())
-			h.CapacityKnown = true
+		plan := a.load.Plan(logical, total, available, p.Resources, status.ForClaim())
+		h.Sharing = plan.Sharing
+		if offer && err == nil {
+			h.CPUs, h.MemoryMiB, h.CapacityKnown = plan.CPUs, plan.MemoryMiB, true
 		}
-		if status.ActiveVMs > 0 && (!h.CapacityKnown || h.CPUs < 1 || h.MemoryMiB < 512) {
+		if h.State == "available" && plan.LoadBlocked() {
+			h.State = protocol.WaitingForLoad
+		} else if offer && status.ActiveVMs > 0 && (!h.CapacityKnown || h.CPUs < 1 || h.MemoryMiB < 512) {
 			h.State = "busy"
 		}
 	}
@@ -856,6 +906,17 @@ func (a *runnerApp) teamHeartbeat(team runnerTeam, h protocol.Heartbeat, resourc
 	}
 	if h.State != "available" {
 		h.CPUs, h.MemoryMiB, h.CapacityKnown = 0, 0, false
+	}
+	// Never leak host activity to a paused or disconnected team. Each team
+	// gets its own copy because heartbeats are sent in parallel.
+	if h.Sharing != nil {
+		if h.State == "paused" || h.State == "draining" || a.phase != "share" || !a.prefs.SmartSharing {
+			h.Sharing = nil
+		} else {
+			info := *h.Sharing
+			info.CPUs, info.MemoryMiB = h.CPUs, h.MemoryMiB
+			h.Sharing = &info
+		}
 	}
 	a.mu.Unlock()
 	ctx, cancel := context.WithTimeout(a.ctx, 4*time.Second)

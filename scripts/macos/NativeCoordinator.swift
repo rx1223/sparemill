@@ -23,10 +23,26 @@ private func jobArchitecture(_ value: String, _ model: NativePanelModel) -> Stri
     }
 }
 
+private func deviceCapacity(_ record: Record, _ model: NativePanelModel) -> String {
+    guard let sharing = record["sharing"] as? Record,
+          let maximumCPU = sharing["max_cpus"] as? Int,
+          let maximumMemory = sharing["max_memory_mib"] as? Int else {
+        return record.flag("capacity_known") ? guestSize(record) : ""
+    }
+    let limit = capacityText(maximumCPU, maximumMemory)
+    let available = capacityText(sharing["cpus"] as? Int ?? 0, sharing["memory_mib"] as? Int ?? 0)
+    return model.t("Available \(available)   ·   Smart Sharing limit \(limit)",
+                   "当前可用 \(available)   ·   智能共享上限 \(limit)")
+}
+
 private func guestSize(_ record: Record) -> String {
     guard let cpu = record["cpus"] as? Int, cpu > 0,
           let mib = record["memory_mib"] as? Int, mib > 0 else { return "—" }
-    return mib % 1024 == 0 ? "\(cpu) vCPU · \(mib / 1024) GiB" : "\(cpu) vCPU · \(mib) MiB"
+    return capacityText(cpu, mib)
+}
+
+private func capacityText(_ cpu: Int, _ mib: Int) -> String {
+    mib % 1024 == 0 ? "\(cpu) vCPU · \(mib / 1024) GiB" : "\(cpu) vCPU · \(mib) MiB"
 }
 
 private func localDate(_ text: String) -> String {
@@ -100,6 +116,7 @@ private func stateName(_ key: String, _ model: NativePanelModel) -> String {
         "docker_required": ("Update Runner for Docker", "请更新 Runner 以支持 Docker"),
         "insufficient_resources": ("Below the default CPU or memory", "不足默认 CPU 或内存要求"),
         "waiting_for_disk": ("Waiting for disk space", "等待磁盘空间"),
+        "waiting_for_load": ("Waiting for device load to recover", "等待设备负载恢复"),
         "pending": ("Pending", "待加入"), "used": ("Used", "已使用"), "revoked": ("Revoked", "已撤销"),
         "expired": ("Expired", "已过期"), "queued": ("Queued", "排队中"), "in_progress": ("Running", "运行中"),
         "completed": ("Completed", "已完成"), "success": ("Succeeded", "成功"), "failure": ("Failed", "失败"),
@@ -663,7 +680,12 @@ private struct CoordinatorDevices: View {
                         Image(systemName: "desktopcomputer").font(.title2).foregroundStyle(.secondary)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(row.record.value("name")).fontWeight(.medium)
-                            Text([stateName(row.record.value("state"), model), row.record.value("arch").uppercased(), row.record.flag("capacity_known") ? guestSize(row.record) : ""].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            Text([stateName(row.record.value("state"), model), row.record.value("arch").uppercased(), row.record.value("sharing_reason")].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                            let capacity = deviceCapacity(row.record, model)
+                            if !capacity.isEmpty {
+                                Text(capacity).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
                             if let reason = (model.datasets["readiness"]?["blockers"] as? [String:String])?[row.id],
                                reason != row.record.value("state") {
                                 Text(model.status.value("repository") + " · " + stateName(reason, model))

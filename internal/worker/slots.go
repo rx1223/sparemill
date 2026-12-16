@@ -239,6 +239,10 @@ func (p *slotSet) diskSlots(active int) int {
 	return active
 }
 
+func loadWait() Status {
+	return Status{State: protocol.WaitingForLoad, Message: "智能共享已暂停接单，负载恢复后会自动继续。"}
+}
+
 func (p *slotSet) claim(ctx context.Context, m multipass) (*protocol.Lease, error) {
 	resources := p.cfg.Resources()
 	used := p.occupancy(-1).ForClaim()
@@ -246,7 +250,12 @@ func (p *slotSet) claim(ctx context.Context, m multipass) (*protocol.Lease, erro
 	if err != nil {
 		return nil, err
 	}
-	cpu, memory := Remaining(logical, total, available, resources, used)
+	plan := p.cfg.Load.Plan(logical, total, available, resources, used)
+	if plan.LoadBlocked() {
+		p.availability(loadWait())
+		return nil, nil
+	}
+	cpu, memory := plan.CPUs, plan.MemoryMiB
 	if cpu < 1 || memory < 512 {
 		p.availability(Status{State: "waiting_for_capacity", Message: "可共享资源不足，正在等待空闲容量"})
 		return nil, nil
@@ -295,8 +304,11 @@ func (p *slotSet) launchBlock(ctx context.Context, n int, lease *protocol.Lease)
 	block := p.check(ctx, resources, p.diskSlots(used.ActiveVMs))
 	if block.State == "" {
 		logical, total, available, err := p.readCapacity()
-		cpu, mem := Remaining(logical, total, available, resources, used)
-		if err != nil || lease.CPUs > cpu || lease.MemoryMiB > mem {
+		plan := p.cfg.Load.Plan(logical, total, available, resources, used)
+		if plan.LoadBlocked() {
+			return loadWait()
+		}
+		if err != nil || lease.CPUs > plan.CPUs || lease.MemoryMiB > plan.MemoryMiB {
 			block = Status{State: "waiting_for_capacity", Message: "当前可共享资源不足以启动这项任务，正在等待下一次接单。"}
 		}
 	}

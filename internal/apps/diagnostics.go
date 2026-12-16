@@ -8,11 +8,13 @@ import (
 
 	"github.com/rx1223/sparemill/internal/coordinator"
 	"github.com/rx1223/sparemill/internal/deviceapi"
+	"github.com/rx1223/sparemill/internal/localui"
 	"github.com/rx1223/sparemill/internal/protocol"
 )
 
 type deviceRow struct {
 	ID, Name, Arch, Status, Capacity, LastSeen string
+	SharingLimit, SharingReason                string
 }
 type jobRow struct {
 	Arch                                         string
@@ -95,7 +97,7 @@ func queueReason(job coordinator.QueueJob, hosts []deviceapi.DeviceSnapshot, lea
 		case "paused":
 			paused++
 			continue
-		case protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule:
+		case protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule, protocol.WaitingForLoad:
 			if !matches {
 				wrongArch++
 			} else {
@@ -151,7 +153,7 @@ func queueReason(job coordinator.QueueJob, hosts []deviceapi.DeviceSnapshot, lea
 	if noDocker > 0 {
 		reasons = append(reasons, fmt.Sprintf("%d 台架构匹配的设备不支持 Docker，请升级 Runner", noDocker))
 	}
-	for _, state := range []string{protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule} {
+	for _, state := range []string{protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule, protocol.WaitingForLoad} {
 		if blocked[state] > 0 {
 			reasons = append(reasons, fmt.Sprintf("%d 台架构匹配的设备正在%s", blocked[state], deviceStateNames[state]))
 		}
@@ -173,6 +175,7 @@ var deviceStateNames = map[string]string{
 	"draining": "停止接新单", "recovering": "正在回收", "error": "需要检查",
 	protocol.WaitingForPower: "等待外接电源", protocol.WaitingForDisk: "等待可用磁盘空间",
 	protocol.WaitingForIdle: "等待电脑空闲", protocol.WaitingForSchedule: "等待接单时段",
+	protocol.WaitingForLoad: "等待设备负载恢复",
 }
 
 func deviceRows(hosts []deviceapi.DeviceSnapshot) []deviceRow {
@@ -190,7 +193,15 @@ func deviceRows(hosts []deviceapi.DeviceSnapshot) []deviceRow {
 		if arch == "" {
 			arch = "—"
 		}
-		rows = append(rows, deviceRow{ID: h.ID, Name: h.Name, Arch: arch, Status: status, Capacity: capacity, LastSeen: stamp(h.LastSeen)})
+		row := deviceRow{ID: h.ID, Name: h.Name, Arch: arch, Status: status, Capacity: capacity, LastSeen: stamp(h.LastSeen)}
+		if s := h.Sharing; s != nil {
+			row.SharingLimit = fmt.Sprintf("%d vCPU · %d MiB", s.MaxCPUs, s.MaxMemoryMiB)
+			row.SharingReason = localui.SharingReason(s.Reason)
+			if h.State == protocol.WaitingForLoad {
+				row.Capacity = "0 vCPU · 0 MiB"
+			}
+		}
+		rows = append(rows, row)
 	}
 	slices.SortStableFunc(rows, func(a, b deviceRow) int { return strings.Compare(a.Name, b.Name) })
 	return rows

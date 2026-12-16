@@ -11,6 +11,7 @@ import (
 	"github.com/rx1223/sparemill/internal/appsecret"
 	"github.com/rx1223/sparemill/internal/coordinator"
 	"github.com/rx1223/sparemill/internal/deviceapi"
+	"github.com/rx1223/sparemill/internal/localui"
 	"github.com/rx1223/sparemill/internal/protocol"
 )
 
@@ -65,7 +66,7 @@ func (c *control) cli(w http.ResponseWriter, r *http.Request) bool {
 	case "status":
 		c.cliStatus(w)
 	case "devices":
-		writeCLIJSON(w, http.StatusOK, deviceReport(c.reg.Snapshots(time.Now())))
+		writeCLIJSON(w, http.StatusOK, deviceReport(c.reg.Snapshots(time.Now()), ""))
 	case "jobs":
 		c.serveJobs(w, r)
 	case "queue":
@@ -155,17 +156,24 @@ func (c *control) cliInvite(w http.ResponseWriter, r *http.Request, command stri
 	writeCLIJSON(w, http.StatusOK, result)
 }
 
-func deviceReport(hosts []deviceapi.DeviceSnapshot) map[string]any {
+func deviceReport(hosts []deviceapi.DeviceSnapshot, lang string) map[string]any {
 	devices := make([]map[string]any, 0, len(hosts))
 	for _, h := range hosts {
 		var lastSeen *time.Time
 		if !h.LastSeen.IsZero() {
 			lastSeen = &h.LastSeen
 		}
-		devices = append(devices, map[string]any{
+		row := map[string]any{
 			"id": h.ID, "name": h.Name, "state": h.State, "arch": h.Arch, "cpus": h.CPUs,
 			"memory_mib": h.MemoryMiB, "capacity_known": h.CapacityKnown, "last_seen": lastSeen,
-		})
+		}
+		if h.Sharing != nil {
+			row["sharing"] = h.Sharing
+			if lang != "" && h.Sharing.Reason != "" {
+				row["sharing_reason"] = nativeText(lang, localui.SharingReason(h.Sharing.Reason))
+			}
+		}
+		devices = append(devices, row)
 	}
 	return map[string]any{"devices": devices}
 }

@@ -42,7 +42,7 @@ func (p *runnerPanel) MenuState() localui.MenuState {
 			}
 		case "cleanup":
 			label = "正在回收虚拟机"
-		case "waiting_for_power", "waiting_for_disk", "waiting_for_idle", "waiting_for_schedule", "waiting_for_capacity":
+		case "waiting_for_load", "waiting_for_power", "waiting_for_disk", "waiting_for_idle", "waiting_for_schedule", "waiting_for_capacity":
 			label = a.status.Message
 		case "error":
 			label = "共享遇到问题"

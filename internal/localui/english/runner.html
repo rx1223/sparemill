@@ -18,6 +18,16 @@
     {{if eq .WarmError "image"}}<p role="status" class="notice">The VM image could not be prepared. Runner can still start jobs on demand.</p>{{end}}
     {{if eq .WarmError "capacity"}}<p role="status" class="muted">Warm Pool is waiting for shared resources to become available.</p>{{end}}
     {{end}}
+    {{if and .SmartSharing .SmartSupported .CapacityKnown}}
+    <div>
+      <strong>Smart Sharing</strong>
+      <div class="row">
+        <span>Limit {{.MaxCPUs}} vCPU · {{printf "%.1f" .MaxGiB}} GiB</span>
+        {{if .SmartActive}}<span>Available now <strong>{{.OfferCPUs}} vCPU · {{printf "%.1f" .OfferGiB}} GiB</strong></span>{{end}}
+      </div>
+      {{if .SharingReason}}<p class="muted">{{tr .SharingReason}}</p>{{end}}
+    </div>
+    {{end}}
     {{if .Message}}<p role="status">{{tr .Message}}</p>{{end}}
   </div>
   <p id="activity-unavailable" class="muted" role="status" hidden>Local activity is temporarily unavailable. Retrying…</p>
@@ -138,9 +148,24 @@
 <details class="card" id="runner-resources">
   <summary>Resource settings{{if and .Paired .CapacityKnown}} · Reserve {{.ReserveCPUs}} CPUs and {{printf "%.1f" .ReserveGiB}} GiB of memory{{end}}</summary>
   {{if .CapacityKnown}}
-  <p>This computer has {{.CPUs}} logical CPUs and about {{printf "%.1f" .TotalGiB}} GiB of memory. With these settings and the memory currently available, it can share {{.OfferCPUs}} vCPUs and about {{printf "%.1f" .OfferGiB}} GiB.</p>
+  <div id="resource-capacity">
+    {{if and .SmartSharing .SmartSupported (not .SmartActive)}}
+    <p>Smart Sharing limit {{.MaxCPUs}} vCPU · {{printf "%.1f" .MaxGiB}} GiB. Live capacity appears when sharing starts.</p>
+    {{else}}
+    <p>This computer has {{.CPUs}} logical CPUs and {{printf "%.1f" .TotalGiB}} GiB of memory. With saved settings, {{.OfferCPUs}} vCPU and {{printf "%.1f" .OfferGiB}} GiB are available to share.</p>
+    {{end}}
+    {{if .SharingReason}}<p class="muted">{{tr .SharingReason}}</p>{{end}}
+  </div>
   <form method="post" action="/settings">
     <input type="hidden" name="revision" value="{{.ReserveRevision}}">
+    {{if or .SmartSupported .SmartSharing}}
+    <label>Sharing mode<select name="smart_sharing">
+      <option value="false" {{if not .SmartSharing}}selected{{end}}>Fixed</option>
+      <option value="true" {{if .SmartSharing}}selected{{end}} {{if not .SmartSupported}}disabled{{end}}>Smart</option>
+    </select></label>
+    {{if .SmartSupported}}<p class="muted">Smart Sharing reduces or pauses new work when this computer is busy. Capacity returns automatically as the load drops. Running jobs keep their resources.</p>
+    {{else}}<p class="notice">Smart Sharing is unavailable in this build. Choose Fixed to keep sharing.</p>{{end}}
+    {{end}}
     <div class="row">
       <label>CPUs to keep for this computer<input name="cpus" type="number" min="0" max="{{.CPUs}}" value="{{.ReserveCPUs}}" required></label>
       <label>Memory to keep (GiB)<input name="memoryGiB" type="number" min="0" max="{{.TotalGiB}}" value="{{.ReserveGiB}}" step="any" required></label>

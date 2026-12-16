@@ -165,6 +165,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             #if SPAREMILL_RUNNER
             if activeWork > 0 {
                 switch state["offer_state"] as? String {
+                case "waiting_for_load": detail.title = model.t("Smart Sharing is waiting for load to drop. Current jobs continue.", "智能共享正在等待负载回落，已有任务会继续完成。")
                 case "waiting_for_disk": detail.title = model.t("More VMs need free space. Open Local activity for details.", "磁盘空间不足，无法再开虚拟机。查看「本机运行状态」。")
                 case "waiting_for_schedule": detail.title = model.t("Current jobs continue outside sharing hours.", "当前不在共享时段，已有任务会继续完成。")
                 case "waiting_for_idle": detail.title = model.t("Waiting for this Mac to be idle before taking more jobs.", "本机空闲后才会继续接单。")

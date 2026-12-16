@@ -1,6 +1,8 @@
 package localui
 
 var runnerEnglish = map[string]string{
+	"请选择智能或固定共享模式":        "Choose Smart or Fixed sharing mode.",
+	"当前版本不支持智能共享，请使用固定模式": "Smart Sharing is unavailable in this build. Choose Fixed mode.",
 	"使用 Tailscale Serve 时，请在管理端检测 Tailscale 地址，用 .ts.net 域名和对应端口重新生成邀请。":    "For Tailscale Serve, use Detect Tailscale address in Coordinator and create a new invitation with the .ts.net name and port.",
 	"无法解析管理端域名。请确认已连接公司 VPN 或 Tailscale，检查域名拼写与 MagicDNS。":                  "Could not resolve the Coordinator hostname. Check the spelling, VPN or Tailscale connection, and MagicDNS settings.",
 	"HTTPS 证书与管理端地址不匹配。请使用证书上的完整域名，向管理员索取新邀请。":                              "The HTTPS certificate does not match the Coordinator address. Request a new invitation with the full hostname on the certificate.",
@@ -122,6 +124,7 @@ var runnerEnglish = map[string]string{
 	"Runner 配置无效":                                  "The Runner configuration is invalid.",
 	"Runner 预留量不能为负值":                              "Runner reserves must be nonnegative.",
 	"VM 已回收，协调端连接中断，租约将自动过期":                       "The VM was removed. The connection to Coordinator was lost and the lease will expire automatically.",
+	"智能共享已暂停接单，负载恢复后会自动继续。":                        "Smart Sharing is holding new jobs until load drops.",
 	"可共享资源不足，正在等待空闲容量":                             "Waiting for more CPU or memory to become available",
 	"等待任务，可提供 %d 个逻辑 CPU 和 %d MiB 内存":              "Waiting for a job with %d logical CPUs and %d MiB of memory available",
 	"当前可共享资源不足以启动这项任务，正在等待下一次接单。":                  "This job needs more resources than are currently available. Runner will check again.",

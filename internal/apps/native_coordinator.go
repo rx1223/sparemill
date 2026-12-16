@@ -153,7 +153,7 @@ func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
 	c.mu.RUnlock()
 	status["app_setup"], status["app_setup_error"], status["app_repository"] = setup.Stage, nativeText(lang, setup.Error), setup.Repository
 	status["address"] = address
-	data := map[string]any{"cache": map[string]any{"recipes": coordinator.CacheRecipes()}, "devices": deviceReport(devices), "invites": map[string]any{"invites": c.reg.Invitations()}}
+	data := map[string]any{"cache": map[string]any{"recipes": coordinator.CacheRecipes()}, "devices": deviceReport(devices, lang), "invites": map[string]any{"invites": c.reg.Invitations()}}
 	if c.smoke != nil {
 		data["smoke"] = c.smokeReport(c.smoke.Current(), lang)
 	}

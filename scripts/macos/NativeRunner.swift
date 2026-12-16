@@ -196,6 +196,7 @@ struct NativeRunnerView: View {
         case "waiting_for_idle": return (t("Waiting for the Mac to be idle", "等待 Mac 空闲"), "moon.fill", .orange)
         case "waiting_for_disk": return (t("Waiting for disk space", "等待磁盘空间"), "internaldrive.fill", .orange)
         case "waiting_for_schedule": return (t("Outside sharing hours", "尚未到共享时段"), "clock.fill", .secondary)
+        case "waiting_for_load": return (t("Smart Sharing is holding new jobs", "智能共享正在暂缓接单"), "gauge.with.dots.needle.50percent", .orange)
         case "waiting_for_capacity": return (t("Waiting for available resources", "等待可用资源"), "memorychip.fill", .orange)
         case "cleaning", "recovering": return (t("Cleaning up the VM", "正在回收虚拟机"), "arrow.triangle.2.circlepath", .accentColor)
         case "error": return (t("Runner needs attention", "共享端需要处理"), "exclamationmark.circle.fill", .orange)
@@ -646,6 +647,7 @@ fileprivate struct RunnerPolicy: Equatable {
     var ac: Bool
     var slots: Int
     var warmPool: Int
+    var smart: Bool
     var idle: Bool
     var hours: RunnerHours
 
@@ -655,6 +657,7 @@ fileprivate struct RunnerPolicy: Equatable {
         ac = snapshot["only_on_ac"] as? Bool ?? false
         slots = max(1, min(4, snapshot["max_runners"] as? Int ?? 1))
         warmPool = max(0, min(slots, snapshot["warm_pool"] as? Int ?? 0))
+        smart = snapshot["smart_sharing"] as? Bool ?? false
         idle = snapshot["idle_only"] as? Bool ?? false
         hours = RunnerHours(snapshot["schedule"] as? String ?? "off")
     }
@@ -678,6 +681,7 @@ fileprivate struct RunnerPolicy: Equatable {
             result.slots = slots
             result.warmPool = warmPool
         }
+        if smart == previous.smart { result.smart = next.smart }
         if idle == previous.idle { result.idle = next.idle }
         if hours == previous.hours { result.hours = next.hours }
         return result
@@ -763,6 +767,7 @@ private struct RunnerResources: View {
     private var saved: RunnerPolicy? {
         model.status["reserve_cpu"] == nil ? nil : RunnerPolicy(model.status)
     }
+    private var smartSupported: Bool { model.status["smart_supported"] as? Bool == true }
     private var cpuMax: Int { model.status["total_cpu"] as? Int ?? 0 }
     private var memoryMax: Int { model.status["total_memory_mib"] as? Int ?? 0 }
     private func t(_ en: String, _ zh: String) -> String { model.t(en, zh) }
@@ -784,6 +789,9 @@ private struct RunnerResources: View {
     var body: some View {
         Form {
             if model.status["capacity_known"] as? Bool == true {
+                if smartSupported || saved?.smart == true {
+                    sharingControls
+                }
                 Section {
                     LabeledContent {
                         HStack {
@@ -930,6 +938,26 @@ private struct RunnerResources: View {
         }
     }
 
+    private var sharingControls: some View {
+        Section {
+            Picker(t("Sharing mode", "共享模式"), selection: $edits.draft.smart) {
+                Text(t("Fixed", "固定")).tag(false)
+                Text(t("Smart", "智能")).tag(true).disabled(!smartSupported)
+            }.pickerStyle(.segmented)
+        } footer: {
+            if !smartSupported {
+                Text(t("Smart Sharing is unavailable in this build. Choose Fixed to continue sharing.",
+                       "当前版本不支持智能共享，请选择固定模式继续共享。"))
+            } else if draft.smart {
+                Text(t("Smart Sharing reduces or pauses new work when this Mac is busy. Capacity returns automatically as the load drops. Running jobs keep their resources.",
+                       "智能共享会在 Mac 繁忙时减少或暂停接单，负载降低后自动恢复。正在运行的任务保留原来的资源。"))
+            } else {
+                Text(t("Fixed mode uses your limits and available memory. Choose Smart to adjust new work as this Mac gets busy.",
+                       "固定模式按共享上限和可用内存接单。选择智能模式后，Mac 繁忙时会自动减少接单。"))
+            }
+        }
+    }
+
     private var warmPoolControls: some View {
         Section {
             Picker(t("Warm Pool", "预热池"), selection: $edits.draft.warmPool) {
@@ -952,6 +980,10 @@ private struct RunnerResources: View {
 
     private func comparison(_ saved: RunnerPolicy) -> String {
         var lines: [String] = []
+        if saved.smart != draft.smart {
+            let fixed = t("Fixed", "固定"), smart = t("Smart", "智能")
+            lines.append(t("Sharing mode", "共享模式") + "  \(saved.smart ? smart : fixed) → \(draft.smart ? smart : fixed)")
+        }
         if saved.cpu != draft.cpu { lines.append(t("CPU cores", "CPU 核数") + "  \(saved.cpu) → \(draft.cpu)") }
         if saved.memoryMiB != draft.memoryMiB {
             lines.append(t("Memory", "内存") + "  \(RunnerSize.gib(saved.memoryMiB)) → \(RunnerSize.gib(draft.memoryMiB)) GiB")
@@ -969,6 +1001,7 @@ private struct RunnerResources: View {
         if draft.ac != saved.ac { fields["only_on_ac"] = String(draft.ac) }
         if draft.slots != saved.slots { fields["max_runners"] = String(draft.slots) }
         if draft.warmPool != saved.warmPool { fields["warm_pool"] = String(draft.warmPool) }
+        if draft.smart != saved.smart { fields["smart_sharing"] = String(draft.smart) }
         if draft.idle != saved.idle { fields["idle_only"] = String(draft.idle) }
         if draft.hours != saved.hours { fields["schedule"] = draft.hours.schedule }
         model.perform("reserve", fields)

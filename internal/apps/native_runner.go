@@ -32,11 +32,13 @@ func (p *runnerPanel) DesktopSnapshot(lang string) (any, map[string]any) {
 		CanRecover      bool   `json:"can_recover"`
 		NextAction      string `json:"next_action"`
 		ReserveRevision string `json:"reserve_revision"`
+		SharingReason   string `json:"sharing_reason,omitempty"`
 	}{
 		runnerSnapshot: s, CanStart: m.CanStart, CanPause: m.CanPause, CanSetTimer: m.CanSetTimer,
 		CanRecover:      s.phase == "" && s.State == "error",
 		NextAction:      nativeText(lang, s.nextAction()),
 		ReserveRevision: s.reserveRevision(),
+		SharingReason:   nativeText(lang, s.sharingReason()),
 	}
 	return status, map[string]any{"diagnostics": s.diagnostics()}
 }
@@ -101,7 +103,11 @@ func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields 
 		if err != nil {
 			return nil, err
 		}
-		policy := admissionEdits{OnlyOnAC: ac, IdleOnly: idle}
+		smart, err := nativeBool(fields, "smart_sharing")
+		if err != nil {
+			return nil, err
+		}
+		policy := admissionEdits{OnlyOnAC: ac, IdleOnly: idle, SmartSharing: smart}
 		if value, ok := fields["max_runners"]; ok {
 			if err := policy.setMaxRunners(value); err != nil {
 				return nil, err

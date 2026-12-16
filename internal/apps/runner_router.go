@@ -50,6 +50,7 @@ func (r *runnerRouter) Claim(ctx context.Context, cpu, memory int, arch string) 
 	for i, t := range teams {
 		a.mu.Lock()
 		current, ok := a.prefs.team(t.ID)
+		resources, status := a.prefs.Resources, a.status
 		ready := ok && !current.Paused && !current.Draining && a.acceptsClaimsLocked()
 		offline := a.presence[t.ID].result == "unreachable"
 		a.mu.Unlock()
@@ -60,6 +61,19 @@ func (r *runnerRouter) Claim(ctx context.Context, cpu, memory int, arch string) 
 		if offline && len(teams) > 1 {
 			failure = errors.New("暂时无法连接管理端")
 			continue
+		}
+		// A slow previous team can span several new host samples. Never
+		// enlarge the original offer or send a stale one to another team.
+		if resources.SmartSharing {
+			logical, total, available, err := worker.Capacity()
+			if err != nil {
+				return nil, err
+			}
+			plan := a.load.Plan(logical, total, available, resources, status.ForClaim())
+			cpu, memory = min(cpu, plan.CPUs), min(memory, plan.MemoryMiB)
+			if cpu < 1 || memory < 512 {
+				return nil, nil
+			}
 		}
 		client, err := deviceapi.NewClient(t.CoordinatorURL, t.Token)
 		if err != nil {

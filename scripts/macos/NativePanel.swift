@@ -569,7 +569,17 @@ struct RunnerCapacitySection: View {
                 // Remaining() is zero by design once the parallel limit is
                 // reached. Those zeros say nothing about host utilization.
                 let full = info?["limit"] as? String == "parallel" && info?["additional"] as? Int == 0
-                if !settings && !full {
+                let smart = model.status["sharing"] as? [String: Any]
+                let inactive = smart == nil && model.status["smart_sharing"] as? Bool == true
+                if let smart {
+                    smartCapacity(smart)
+                } else if inactive {
+                    let cpu = max(0, number("total_cpu") - number("reserve_cpu"))
+                    let memory = max(0, number("total_memory_mib") - number("reserve_memory_mib"))
+                    LabeledContent(t("Smart Sharing limit", "智能共享上限"), value: "\(cpu) vCPU · \(gib(memory)) GiB")
+                    Text(t("Live capacity appears when sharing starts.", "开始共享后会显示实时可用资源。"))
+                        .font(.callout).foregroundStyle(.secondary)
+                } else if !settings && !full {
                     LabeledContent {
                         Text(t("\(number("shareable_cpu")) of \(number("total_cpu")) cores available", "\(number("total_cpu")) 核中还可用 \(number("shareable_cpu")) 核")).monospacedDigit()
                     } label: { Label(t("CPU available to share", "还可共享的 CPU"), systemImage: "cpu") }
@@ -577,7 +587,7 @@ struct RunnerCapacitySection: View {
                         Text("\(gib(number("shareable_memory_mib"))) / \(gib(number("total_memory_mib"))) GiB").monospacedDigit()
                     } label: { Label(t("Memory available to share", "还可共享的内存"), systemImage: "memorychip") }
                 }
-                if let info { estimate(info) }
+                if let info, !inactive { estimate(info) }
                 if !settings {
                     Button(t("Resource settings…", "资源设置…")) { model.navigate(.resources) }
                 }
@@ -585,6 +595,20 @@ struct RunnerCapacitySection: View {
                 Text(t("Couldn’t read Mac capacity. Try refreshing.", "暂时无法读取本机容量，请刷新重试。"))
                     .foregroundStyle(.secondary)
             }
+        }
+    }
+
+    @ViewBuilder private func smartCapacity(_ smart: [String: Any]) -> some View {
+        let limit = "\(smart["max_cpus"] as? Int ?? 0) vCPU · \(gib(smart["max_memory_mib"] as? Int ?? 0)) GiB"
+        let offer = "\(smart["cpus"] as? Int ?? 0) vCPU · \(gib(smart["memory_mib"] as? Int ?? 0)) GiB"
+        LabeledContent {
+            Text(limit).monospacedDigit()
+        } label: { Label(t("Smart Sharing limit", "智能共享上限"), systemImage: "slider.horizontal.3") }
+        LabeledContent {
+            Text(offer).monospacedDigit().fontWeight(.medium)
+        } label: { Label(t("Available now", "当前可用"), systemImage: "gauge.with.dots.needle.50percent") }
+        if let reason = model.status["sharing_reason"] as? String, !reason.isEmpty {
+            Label(reason, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
         }
     }
 
@@ -620,25 +644,30 @@ struct RunnerCapacitySection: View {
         } else if limit == "disk" {
             diskExplanation(info, needed: needed, extra: extra, active: active)
         } else if extra == 0 {
-            if let local = LocalRunnerActivity(model.status["local_activity"]), local.warmVMs > 0 {
+            if limit == "load" {
+                Text(t("Smart Sharing will accept new jobs when the load drops. Running jobs keep their resources.",
+                       "负载恢复后会自动接单。正在运行的任务保留原来的资源。"))
+            } else if let local = LocalRunnerActivity(model.status["local_activity"]), local.warmVMs > 0 {
                 Text(t("Warm Pool uses part of your capacity. A matching job can use a ready VM without another slot.",
                        "预热池已占用部分共享额度。匹配的任务可直接使用就绪的虚拟机，无需额外并发名额。"))
             } else if limit == "parallel" {
                 Text(t("At the parallel VM limit. Another VM can start after cleanup.",
                        "已达到并发上限，回收完成后才能再开虚拟机。"))
-            } else if limit == "cpu" || limit == "memory" {
+            } else if (limit == "cpu" || limit == "memory") && model.status["sharing_reason"] == nil {
                 Text(limit == "cpu"
                      ? t("Too few CPU cores for this size. Smaller jobs may still fit.", "剩余 CPU 不够运行此规格，较小的任务仍可能接入。")
                      : t("Too little memory for this size. Smaller jobs may still fit.", "剩余内存不够运行此规格，较小的任务仍可能接入。"))
             }
         }
-        if active > 0, let state = info["offer_state"] as? String, let message = offerMessage(state) {
+        if active > 0, limit != "load", let state = info["offer_state"] as? String, let message = offerMessage(state) {
             Label(message, systemImage: "pause.circle").font(.callout)
         }
     }
 
     private func offerMessage(_ state: String) -> String? {
         switch state {
+        case "waiting_for_load": return t("Smart Sharing will accept more jobs when the load drops. Active jobs keep running.",
+                                           "负载恢复后，智能共享会自动接单。正在运行的任务不受影响。")
         case "waiting_for_power": return t("Connect power to accept more jobs.", "接通电源后才会接新任务。")
         case "waiting_for_idle": return t("New jobs wait until this Mac is idle.", "等待本机空闲后再接单。")
         case "waiting_for_schedule": return t("Outside sharing hours. Current jobs will finish.", "当前不在共享时段，已接任务会继续完成。")

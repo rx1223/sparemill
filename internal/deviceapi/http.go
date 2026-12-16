@@ -25,10 +25,6 @@ type Scheduler interface {
 
 // Handler exposes device routes only. The settings UI has its own listener.
 func Handler(reg *Registry, scheduler Scheduler, invalidLease error) http.Handler {
-	observe := func(device string, h protocol.Heartbeat) error {
-		reg.observe(device, h)
-		return scheduler.DeviceReported()
-	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
@@ -69,7 +65,8 @@ func Handler(reg *Registry, scheduler Scheduler, invalidLease error) http.Handle
 				w.WriteHeader(400)
 				return
 			}
-			if err := observe(device, h); err != nil {
+			reg.observe(device, h)
+			if err := scheduler.DeviceReported(); err != nil {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
@@ -97,7 +94,11 @@ func Handler(reg *Registry, scheduler Scheduler, invalidLease error) http.Handle
 				w.WriteHeader(400)
 				return
 			}
-			if err := observe(device, protocol.Heartbeat{Offer: offer, State: "available", CapacityKnown: true}); err != nil {
+			if !reg.observeOffer(device, offer, false) {
+				w.WriteHeader(http.StatusNoContent)
+				return
+			}
+			if err := scheduler.DeviceReported(); err != nil {
 				w.WriteHeader(http.StatusServiceUnavailable)
 				return
 			}
@@ -125,7 +126,7 @@ func Handler(reg *Registry, scheduler Scheduler, invalidLease error) http.Handle
 				w.WriteHeader(503)
 				return
 			}
-			reg.observe(device, protocol.Heartbeat{Offer: offer, State: "busy", CapacityKnown: true})
+			reg.observeOffer(device, offer, true)
 			_ = json.NewEncoder(w).Encode(lease)
 			return
 		}
@@ -271,6 +272,15 @@ func (c *Client) Heartbeat(ctx context.Context, h protocol.Heartbeat) error {
 	// Older Coordinators reject new states. They can still show that this
 	// device is online and will not accept work.
 	var rejected responseError
+	// v0.21 and earlier reject new JSON fields. Strip only the new details
+	// first, retaining the real (possibly reduced) offer and slot limit.
+	if (h.Sharing != nil || h.State == protocol.WaitingForLoad) && errors.As(err, &rejected) && rejected.code == http.StatusBadRequest {
+		h.Sharing = nil
+		if h.State == protocol.WaitingForLoad {
+			h.State, h.CPUs, h.MemoryMiB, h.CapacityKnown = "paused", 0, 0, false
+		}
+		_, err = c.post(ctx, "/v1/heartbeat", h, nil)
+	}
 	if (h.Docker || h.MaxRunners != 0) && errors.As(err, &rejected) && rejected.code == http.StatusBadRequest {
 		h.Docker, h.MaxRunners = false, 0
 		_, err = c.post(ctx, "/v1/heartbeat", h, nil)

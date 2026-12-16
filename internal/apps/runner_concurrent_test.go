@@ -167,9 +167,20 @@ func TestConcurrentPresenceWithholdsStaleAndPausedCapacity(t *testing.T) {
 	if h = <-samples; h.State != protocol.WaitingForPower || h.CapacityKnown {
 		t.Fatal("advertised on battery")
 	}
+	// A fresh smart sampler has no baseline yet. Even while the first
+	// lease is live, it cannot advertise unverified CPU or memory.
+	a.prefs.SmartSharing = true
+	a.status.OfferState = "waiting"
+	a.updatePresence()
+	if h = <-samples; h.State != protocol.WaitingForLoad || h.Sharing == nil || h.Sharing.Reason != "sampling" || h.CapacityKnown || h.CPUs != 0 || h.MemoryMiB != 0 {
+		t.Fatalf("no sampling hold: %+v", h)
+	}
+	if a.activeFor("test") != 1 || a.status.RunningCount != 1 {
+		t.Fatal("load hold altered running work")
+	}
 	requireOK(t, a.connectionAction("test", "pause"))
 	a.updatePresence()
-	if h = <-samples; h.State != "draining" || h.CapacityKnown {
+	if h = <-samples; h.State != "draining" || h.CapacityKnown || h.Sharing != nil {
 		t.Fatal("ignored paused team")
 	}
 }

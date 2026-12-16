@@ -19,6 +19,8 @@ type DeviceSnapshot struct {
 	Docker                bool
 	MaxRunners            int
 	LastSeen              time.Time
+	Sharing               *protocol.Sharing
+	sharingAt             time.Time // Claim polls and renewals don't refresh host metrics.
 }
 
 type LeaseEvidence struct {
@@ -39,6 +41,19 @@ func (r *Registry) Snapshots(now time.Time) []DeviceSnapshot {
 		view.ID, view.Name = d.ID, d.Name
 		if view.LastSeen.IsZero() || now.Sub(view.LastSeen) >= presenceTTL {
 			view.State, view.CapacityKnown = "unknown", false
+		}
+		if view.Sharing != nil {
+			if now.Sub(view.sharingAt) >= presenceTTL || view.CPUs > view.Sharing.MaxCPUs || view.MemoryMiB > view.Sharing.MaxMemoryMiB {
+				view.Sharing = nil
+			} else {
+				sharing := *view.Sharing
+				// Claims and renewals may have changed the outstanding offer.
+				sharing.CPUs, sharing.MemoryMiB = 0, 0
+				if view.State == "available" && view.CapacityKnown {
+					sharing.CPUs, sharing.MemoryMiB = view.CPUs, view.MemoryMiB
+				}
+				view.Sharing = &sharing
+			}
 		}
 		results = append(results, view)
 	}
@@ -64,6 +79,17 @@ func validHeartbeat(h protocol.Heartbeat) bool {
 	if !validOffer(h.Offer) {
 		return false
 	}
+	if s := h.Sharing; s != nil {
+		if s.CPUs < 0 || s.CPUs > s.MaxCPUs || s.MemoryMiB < 0 || s.MemoryMiB > s.MaxMemoryMiB {
+			return false
+		}
+		// Never surface arbitrary device text as a host activity diagnostic.
+		switch s.Reason {
+		case "", "cpu", "memory", "swap", "thermal", "activity", "recovery", "sampling", "unavailable":
+		default:
+			return false
+		}
+	}
 	switch h.State {
 	case "available", "paused", "draining", "busy", "recovering", "error":
 		return true
@@ -74,7 +100,36 @@ func validHeartbeat(h protocol.Heartbeat) bool {
 func (r *Registry) observe(device string, h protocol.Heartbeat) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.observations[device] = DeviceSnapshot{Docker: h.Docker, MaxRunners: max(1, h.MaxRunners), State: h.State, Arch: h.Arch, CPUs: h.CPUs, MemoryMiB: h.MemoryMiB, CapacityKnown: h.CapacityKnown, LastSeen: time.Now().UTC()}
+	now := time.Now().UTC()
+	view := DeviceSnapshot{Docker: h.Docker, MaxRunners: max(1, h.MaxRunners), State: h.State, Arch: h.Arch, CPUs: h.CPUs, MemoryMiB: h.MemoryMiB, CapacityKnown: h.CapacityKnown, LastSeen: now}
+	if h.Sharing != nil {
+		sharing := *h.Sharing
+		view.Sharing, view.sharingAt = &sharing, now
+	}
+	if h.State == protocol.WaitingForLoad {
+		view.CPUs, view.MemoryMiB, view.CapacityKnown = 0, 0, false
+	}
+	r.observations[device] = view
+}
+
+// Claims have no Sharing field. Keep the last heartbeat's explanation until
+// it expires, but use only the current offer when matching a job. A late poll
+// must not overwrite a load pause that arrived while the request was in flight.
+func (r *Registry) observeOffer(device string, o protocol.Offer, busy bool) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	v := r.observations[device]
+	now := time.Now().UTC()
+	if v.State == protocol.WaitingForLoad && now.Sub(v.LastSeen) < presenceTTL {
+		return false
+	}
+	v.Docker, v.MaxRunners, v.Arch, v.LastSeen = o.Docker, max(1, o.MaxRunners), o.Arch, now
+	v.State, v.CPUs, v.MemoryMiB, v.CapacityKnown = "available", o.CPUs, o.MemoryMiB, true
+	if busy {
+		v.State, v.CPUs, v.MemoryMiB, v.CapacityKnown = "busy", 0, 0, false
+	}
+	r.observations[device] = v
+	return true
 }
 
 // A v0.1 worker has no explicit heartbeat. Its successful renewal is still

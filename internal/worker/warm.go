@@ -111,13 +111,13 @@ func (p *slotSet) startWarm(ctx context.Context, n int) {
 
 func (p *slotSet) fitsWarm(ctx context.Context, r Resources, used Status) bool {
 	logical, total, available, err := p.readCapacity()
-	cpu, mem := Remaining(logical, total, available, r, used)
+	plan := p.cfg.Load.Plan(logical, total, available, r, used)
 	// A completed template is already included in the volume's usage.
 	disks := p.diskSlots(used.ActiveVMs)
 	if !hasImage(p.cfg.StateDir) {
 		disks = used.ActiveVMs + 1
 	}
-	return err == nil && cpu >= WarmCPUs && mem >= WarmMemoryMiB && p.check(ctx, r, disks).State == ""
+	return err == nil && plan.CPUs >= WarmCPUs && plan.MemoryMiB >= WarmMemoryMiB && p.check(ctx, r, disks).State == ""
 }
 
 // A purge must be confirmed before the reservation can be reused.
@@ -222,8 +222,8 @@ func (p *slotSet) assign(ctx context.Context, free int, l *protocol.Lease) (int,
 	for n >= 0 {
 		if free >= 0 {
 			logical, total, available, err := p.readCapacity()
-			cpu, mem := Remaining(logical, total, available, p.cfg.Resources(), p.occupancy(-1))
-			if err == nil && cpu >= l.CPUs && mem >= l.MemoryMiB {
+			plan := p.cfg.Load.Plan(logical, total, available, p.cfg.Resources(), p.occupancy(-1))
+			if err == nil && plan.CPUs >= l.CPUs && plan.MemoryMiB >= l.MemoryMiB {
 				break
 			}
 		}

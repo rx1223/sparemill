@@ -18,12 +18,17 @@ type VMCapacity struct {
 	OfferState       string `json:"offer_state,omitempty"`
 }
 
-func EstimateCapacity(ctx context.Context, logical, total, available int, cfg Resources, used Status) VMCapacity {
+func (p Plan) EstimateCapacity(ctx context.Context, cfg Resources, used Status) VMCapacity {
 	free, known := storageFree(ctx)
-	return estimateCapacity(logical, total, available, cfg, used, free, known)
+	return p.estimate(cfg, used, free, known)
 }
 
 func estimateCapacity(logical, total, available int, cfg Resources, used Status, free uint64, known bool) VMCapacity {
+	return (*LoadMonitor)(nil).Plan(logical, total, available, cfg, used).estimate(cfg, used, free, known)
+}
+
+func (p Plan) estimate(cfg Resources, used Status, free uint64, known bool) VMCapacity {
+	cpu, mem := p.CPUs, p.MemoryMiB
 	v := VMCapacity{Active: used.ActiveVMs, ExampleCPU: WarmCPUs, ExampleMemoryMiB: WarmMemoryMiB, DiskKnown: known,
 		DiskFreeMiB: free >> 20, DiskRequiredGiB: requiredDiskGiB(used.ActiveVMs),
 		DiskPerVMGiB: guestDiskGiB, HostReserveGiB: admissionDiskGiB - guestDiskGiB, OfferState: used.OfferState}
@@ -31,10 +36,11 @@ func estimateCapacity(logical, total, available int, cfg Resources, used Status,
 		v.OfferState = used.State
 	}
 	for {
-		cpu, mem := Remaining(logical, total, available, cfg, used)
 		switch {
 		case used.ActiveVMs >= cfg.Limit():
 			v.Limit = "parallel"
+		case p.LoadBlocked():
+			v.Limit = "load"
 		case !known:
 			v.Limit = "unavailable"
 		case free < uint64(requiredDiskGiB(used.ActiveVMs))*gib:
@@ -46,8 +52,8 @@ func estimateCapacity(logical, total, available int, cfg Resources, used Status,
 		default:
 			v.Additional++
 			used.ActiveVMs++
-			used.AllocatedCPUs += v.ExampleCPU
-			used.AllocatedMemoryMiB += v.ExampleMemoryMiB
+			cpu -= v.ExampleCPU
+			mem -= v.ExampleMemoryMiB + 512
 			continue
 		}
 		return v

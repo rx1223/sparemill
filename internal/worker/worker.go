@@ -24,6 +24,7 @@ type Client interface {
 
 type Config struct {
 	StateDir string
+	Load     *LoadMonitor
 	// Called with the host lock held and the local runtime verified, before accepting work.
 	OnReady func() error
 	// Read employee preferences at each new offer and again before a VM starts.

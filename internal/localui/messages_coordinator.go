@@ -1,6 +1,16 @@
 package localui
 
 var coordinatorEnglish = map[string]string{
+	"等待设备负载恢复":   "Waiting for device load to recover",
+	"CPU 负载较高":   "CPU load is high",
+	"内存压力较大":     "Memory pressure",
+	"交换空间用量上升":   "Swap use is rising",
+	"设备温度较高":     "Device temperature is high",
+	"用户近期有操作":    "Recent user activity",
+	"等待系统负载稳定":   "Waiting for load to stabilize",
+	"正在测量设备负载":   "Measuring device load",
+	"暂时无法读取设备负载": "Load data unavailable",
+
 	"未能确认智能兜底信号已发布。任务可能改用 GitHub 托管。请检查网络和 GitHub App 或令牌的提交状态读写权限。":   "Could not confirm the Smart Fallback signal. Jobs may use GitHub-hosted runners. Check your network and the Commit statuses read and write permission for your GitHub App or token.",
 	"无法发布智能兜底就绪信号。请检查网络和 GitHub App 的提交状态读写权限。":                        "Could not publish a Smart Fallback readiness signal. Check your network and the GitHub App’s Commit statuses read and write permission.",
 	"该地址未通过本机身份检查。请确认 HTTPS 代理将设备请求转发到这台 Coordinator 的 8787 端口并保留请求头。": "This address did not reach this Coordinator. Check that your HTTPS proxy forwards requests to port 8787 on this computer and preserves request and response headers.",

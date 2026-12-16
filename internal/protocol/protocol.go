@@ -36,15 +36,27 @@ type Credential struct {
 	Token string `json:"token"`
 }
 
+// Sharing reports only the configured limit, the usable offer, and a coarse
+// reason for a reduction. The device keeps raw host measurements local.
+type Sharing struct {
+	MaxCPUs      int    `json:"max_cpus"`
+	MaxMemoryMiB int    `json:"max_memory_mib"`
+	CPUs         int    `json:"cpus"`
+	MemoryMiB    int    `json:"memory_mib"`
+	Reason       string `json:"reason,omitempty"`
+}
+
 // Heartbeat describes this device's ability to start new work right now.
 // States and lifecycle stages contain no GitHub credentials or workflow output.
 type Heartbeat struct {
 	Offer
-	State         string `json:"state"`
-	CapacityKnown bool   `json:"capacity_known"`
+	State         string   `json:"state"`
+	CapacityKnown bool     `json:"capacity_known"`
+	Sharing       *Sharing `json:"sharing,omitempty"`
 }
 
 const (
+	WaitingForLoad     = "waiting_for_load"
 	WaitingForPower    = "waiting_for_power"
 	WaitingForDisk     = "waiting_for_disk"
 	WaitingForIdle     = "waiting_for_idle"
@@ -54,7 +66,7 @@ const (
 // AdmissionBlocked means the employee enabled sharing but a host condition prevents new work.
 func AdmissionBlocked(state string) bool {
 	switch state {
-	case WaitingForDisk, WaitingForPower, WaitingForIdle, WaitingForSchedule:
+	case WaitingForLoad, WaitingForDisk, WaitingForPower, WaitingForIdle, WaitingForSchedule:
 		return true
 	}
 	return false

@@ -58,6 +58,7 @@ func writeCLIError(w http.ResponseWriter, status int, err error) {
 }
 
 type runnerSnapshot struct {
+	Sharing            *protocol.Sharing      `json:"sharing,omitempty"`
 	VMCapacity         *worker.VMCapacity     `json:"vm_capacity,omitempty"`
 	LocalActivity      localui.RunnerActivity `json:"local_activity"`
 	Connections        []runnerConnectionView `json:"connections"`
@@ -76,6 +77,8 @@ type runnerSnapshot struct {
 	WarmPool           int                    `json:"warm_pool"`
 	OnlyOnAC           bool                   `json:"only_on_ac"`
 	IdleOnly           bool                   `json:"idle_only"`
+	SmartSharing       bool                   `json:"smart_sharing"`
+	SmartSupported     bool                   `json:"smart_supported"`
 	Schedule           string                 `json:"schedule"`
 	TotalCPU           int                    `json:"total_cpu"`
 	TotalMemoryMiB     int                    `json:"total_memory_mib"`
@@ -124,7 +127,7 @@ func runnerActivity(state, workState string) string {
 		switch workState {
 		case "waiting":
 			return "waiting_for_job"
-		case "waiting_for_capacity", "waiting_for_connection", protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule:
+		case "waiting_for_capacity", "waiting_for_connection", protocol.WaitingForLoad, protocol.WaitingForPower, protocol.WaitingForDisk, protocol.WaitingForIdle, protocol.WaitingForSchedule:
 			return workState
 		default:
 			return "connecting"
@@ -159,21 +162,26 @@ func (a *runnerApp) snapshot() runnerSnapshot {
 		lastHeartbeat = connectionAt.UTC().Format(time.RFC3339)
 	}
 	cpu, total, available, err := worker.Capacity()
-	shareCPU, shareMemory := worker.Remaining(cpu, total, available, p.Resources, status)
+	plan := a.load.Plan(cpu, total, available, p.Resources, status)
+	shareCPU, shareMemory := plan.CPUs, plan.MemoryMiB
+	if phase != "share" || !p.enabled() {
+		plan.Sharing = nil
+	}
 	state := runnerState(phase, status.State, failed)
 	var capacity *worker.VMCapacity
 	// Native Mac status can stat the VM volume directly. Avoid spawning the
 	// Linux systemd lookup on a six-second CLI or browser polling loop.
 	if runtime.GOOS == "darwin" && err == nil {
-		v := worker.EstimateCapacity(context.Background(), cpu, total, available, p.Resources, status)
+		v := plan.EstimateCapacity(context.Background(), p.Resources, status)
 		capacity = &v
 	}
 	return runnerSnapshot{
-		VMCapacity: capacity, Connections: connections, LocalActivity: p.localActivity(phase, status, time.Now()), MaxRunners: p.Resources.Limit(), WarmPool: p.WarmPool,
+		Sharing: plan.Sharing, VMCapacity: capacity, Connections: connections, LocalActivity: p.localActivity(phase, status, time.Now()), MaxRunners: p.Resources.Limit(), WarmPool: p.WarmPool,
 		ResumeAt: p.ResumeAt, ShareAtLogin: p.ShareAtLogin,
 		phase: phase, State: state, Activity: runnerActivity(state, status.State), Message: status.Message, MultipassState: multipassState,
 		Paired: p.Token != "", Name: p.Name, CoordinatorURL: p.CoordinatorURL,
 		ReserveCPU: p.ReserveCPUs, ReserveMemoryMiB: p.ReserveMemoryMiB,
+		SmartSharing: p.SmartSharing, SmartSupported: worker.SmartSupported(),
 		OnlyOnAC: p.OnlyOnAC, IdleOnly: p.IdleOnly, Schedule: p.Window.String(), PairingResult: pairResult, CoordinatorState: connection, LastHeartbeat: lastHeartbeat,
 		PairingIssue: pairIssue, ConnectionIssue: connectionIssue,
 		TotalCPU: cpu, TotalMemoryMiB: total, AvailableMemoryMiB: available,

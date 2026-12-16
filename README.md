@@ -98,6 +98,16 @@ Confirm **Installed version** in **Software Updates**. Update Multipass separate
 
 **On Mac**, choose **Paste invitation** in **Team Connections**. If your team is offline after you reconnect to the VPN, click **Check connections**. To adjust what you keep for yourself, open **Resources & Schedule** and select **Save changes**. You can switch pages without losing the draft. For a short break, choose **Pause for 15 minutes** from the menu bar.
 
+### Smart Sharing
+
+Starting with v0.22.0, choose **Resources & Schedule → Sharing mode → Smart** in Runner, then **Save changes**. Fixed remains the default. No workflow edits are needed. While sharing, **Local capacity** shows the configured ceiling, what is available now and why it changed. Coordinator shows the same limits in **Devices & Invitations**.
+
+Runner samples the host every three seconds. It allows less new work during interactive use, CPU load or memory pressure. Sustained CPU saturation, critical memory pressure, rapid swap growth or high Mac thermal pressure pause new jobs. After a load pause, Runner waits for 15 seconds of stable readings before reopening capacity. A missing or stale sample also holds new work until readings are available. Existing jobs keep their VM specifications and leases. They still share physical hardware with local apps.
+
+All teams share one budget, including prewarmed VMs. The Mac sampler credits CPU and resident memory only for guests it can identify as its own. Unknown usage counts toward host load. Linux uses CPU and swap counters and memory pressure when available. Only limits, offers and a short reason go to active Coordinators. Raw samples stay on the device.
+
+For the CLI, add `--smart-sharing=true` or `--smart-sharing=false` to the existing `reserve` command, keeping your CPU and memory reservations. Inspect `sharing` with `status --json` while sharing.
+
 ### Start VMs on demand
 
 **By default, no VM runs between jobs.** Warm Pool is off. Runner starts a VM when a job arrives and keeps a stopped Ubuntu 24.04 template on disk afterward. The stopped template uses no CPU, memory or parallel slot. All connections on this Runner share it, with no workflow changes.

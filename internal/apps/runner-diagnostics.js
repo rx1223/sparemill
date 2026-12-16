@@ -119,6 +119,8 @@ if (sharing) {
   let ticker;
   function refreshActivity(source) {
     clearInterval(ticker);
+    const capacity = document.getElementById('resource-capacity');
+    if (capacity && !source) capacity.hidden = true;
     const activity = sharing.querySelector('#local-activity');
     const sample = source?.querySelector('#local-activity');
     activity.hidden = !sample;
@@ -144,6 +146,13 @@ if (sharing) {
       if (!response.ok) return refreshActivity(null);
       const page = new DOMParser().parseFromString(await response.text(), 'text/html');
       const current = page.getElementById('sharing-state');
+      // Keep the live offer separate from unsaved settings in the form below.
+      const capacity = document.getElementById('resource-capacity');
+      const next = page.getElementById('resource-capacity');
+      if (capacity) {
+        capacity.hidden = !next;
+        if (next) capacity.replaceChildren(...next.childNodes);
+      }
       const changedControls = !current || current.dataset.phase !== sharing.dataset.phase ||
         current.dataset.repair !== sharing.dataset.repair || current.dataset.primary !== sharing.dataset.primary;
       // Keep the metrics fresh even when replacing the controls would lose focus or edits.

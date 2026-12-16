@@ -35,7 +35,14 @@
             token.contains("statuses=write") && token.contains("contents=read") && token.contains("actions=read"))
         let basic = tokenURL(["test-org", "project"], write: false, workflowRead: false)
         precondition(!basic.contains("statuses=") && !basic.contains("contents="))
+        let reduced: [String: Any] = ["sharing": ["max_cpus": 6, "max_memory_mib": 32768, "cpus": 3, "memory_mib": 6144]]
+        precondition(deviceCapacity(reduced, m).contains("Available 3 vCPU · 6 GiB"))
+        precondition(deviceCapacity(reduced, m).contains("Smart Sharing limit 6 vCPU · 32 GiB"))
+        precondition(deviceCapacity(["state": "unknown"], m).isEmpty)
+        precondition(deviceCapacity(["capacity_known": true, "cpus": 1, "memory_mib": 1536], m) == "1 vCPU · 1536 MiB")
         m.chinese = true
+        precondition(deviceCapacity(reduced, m).contains("智能共享上限"))
+        precondition(stateName("waiting_for_load", m) == "等待设备负载恢复")
         precondition(stateName("waiting_for_disk", m) == "等待磁盘空间")
         precondition(stateName("different_arch", m) == "架构不匹配")
         print("Passed coordinator-only simulated navigation, stale target, scope, URL and translation checks")
