@@ -144,6 +144,8 @@ func loadRepositories(ctx context.Context, dir string) (*repositoryHub, error) {
 			if err = c.apply(s, false, nil); err != nil {
 				return nil, err
 			}
+		} else {
+			c.settings.SmartScheduling = s.SmartScheduling
 		}
 		c.restoreSetup()
 	}
@@ -212,6 +214,34 @@ func (h *repositoryHub) commitLocked(next repositorySet) error {
 	h.state = next
 	return nil
 }
+
+// The empty slot can hold a preference for the first repository. It has
+// no engine or account binding and cannot authorize work on its own.
+func (c *control) setFirstScheduling(enabled bool) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	h := c.hub
+	if h == nil || c.retired || c.engine != nil || c.settings.Repository != "" {
+		return errors.New("请指定 --repo、至少 1 个 CPU 和 1024MiB 内存")
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.updateDrain {
+		return errUpdatePending
+	}
+	next := h.copyLocked()
+	row := next.find("")
+	if row == nil || row.panel != c || row.Settings.Repository != "" {
+		return errChanged
+	}
+	row.Settings.SmartScheduling = enabled
+	if err := h.commitLocked(next); err != nil {
+		return err
+	}
+	c.settings.SmartScheduling = enabled
+	return nil
+}
+
 func (h *repositoryHub) save(c *control, s coordinator.Settings) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()

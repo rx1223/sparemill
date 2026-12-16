@@ -44,7 +44,7 @@ func (c *control) cli(w http.ResponseWriter, r *http.Request) bool {
 	case "cache":
 		writeCLIJSON(w, 200, map[string]any{"recipes": coordinator.CacheRecipes()})
 	case "configure":
-		var in struct {
+		type configRequest struct {
 			Repository  string `json:"repository"`
 			Token       string `json:"token"`
 			AuthMode    string `json:"auth_mode"`
@@ -53,11 +53,17 @@ func (c *control) cli(w http.ResponseWriter, r *http.Request) bool {
 			DefaultArch string `json:"default_arch"`
 			repositoryOptions
 		}
+		var in configRequest
 		if err := decodeCLIRequest(w, r, &in, false); err != nil {
 			writeCLIError(w, http.StatusBadRequest, err)
 			break
 		}
-		err := c.apply(coordinator.Settings{AuthMode: in.AuthMode, Repository: strings.TrimSpace(in.Repository), GitHubToken: strings.TrimSpace(in.Token), CPUs: in.CPUs, MemoryMiB: in.MemoryMiB, DefaultArch: in.DefaultArch}, true, &in.repositoryOptions)
+		var err error
+		if in.SmartScheduling != nil && in == (configRequest{repositoryOptions: repositoryOptions{SmartScheduling: in.SmartScheduling}}) {
+			err = c.setFirstScheduling(*in.SmartScheduling)
+		} else {
+			err = c.apply(coordinator.Settings{AuthMode: in.AuthMode, Repository: strings.TrimSpace(in.Repository), GitHubToken: strings.TrimSpace(in.Token), CPUs: in.CPUs, MemoryMiB: in.MemoryMiB, DefaultArch: in.DefaultArch}, true, &in.repositoryOptions)
+		}
 		if err != nil {
 			writeCLIError(w, http.StatusBadRequest, err)
 			break

@@ -42,6 +42,7 @@ func Help(role string, english bool) string {
   pool update --id POOL_ID --name NAME (--device DEVICE_ID ... | --empty)
   pool assign --repo OWNER/REPO --pool POOL_ID|all|none
   pool delete --id POOL_ID
+  configure --smart-scheduling=true|false
   configure --repo OWNER/REPO --cpu N --memory 3GiB [--auth app|pat] [--token-stdin] [--default-arch auto|arm64|x64] [--auto-retry-runner-loss=true|false] [--trusted-branches=true|false] [--docker=true|false] [--hosted-fallback=true|false] [--smart-fallback=true|false] [--smart-scheduling=true|false] [--scheduling-min-cpus N]
   queue | devices | revoke --id DEVICE_ID
   invite [--count N | --recipient NAME ...] | invites
@@ -62,12 +63,12 @@ func Help(role string, english bool) string {
 			intro += "\nUse --pem-stdin with a pipe or file redirection (UTF-8, 32 KiB max). The private key grants access to all installations of its App."
 			intro += "\nUse --trusted-branches=true only if you trust everyone with write access. Same-repository PRs into the default branch can run before review. Pushes and manual runs on other branches also need Contents read access."
 			intro += "\nUse --smart-fallback-permissions for a new GitHub App. Smart Fallback needs Commit statuses read/write and Contents read. After --smart-fallback=true, merge smart_fallback_yaml from status --json into the workflow. Routing and hosted tests can consume paid minutes."
-			intro += "\nEnable --smart-scheduling for automatic device selection and sizing of new VMs. The default minimum is --cpu. Lower it only for compatible jobs with --scheduling-min-cpus N (0 resets it). Explicit sizes stay fixed."
+			intro += "\nEnable --smart-scheduling for automatic device selection and sizing of new VMs. The default minimum is --cpu. Lower it only for compatible jobs with --scheduling-min-cpus N (0 resets it). Explicit sizes stay fixed. Before connecting a repository, use configure --smart-scheduling=true alone to enable it for the first repository only."
 		} else {
 			intro += "\n使用 --pem-stdin 从管道或文件重定向读取 UTF-8 私钥（最大 32 KiB）。私钥可用于此 App 的全部安装。"
 			intro += "\n仅在信任所有有写权限的人时开启 --trusted-branches=true。同仓且目标为默认分支的 PR 在审核前即可运行。其他分支的推送和手动运行还需 Contents 只读权限。"
 			intro += "\n新建 GitHub App 时可加 --smart-fallback-permissions。智能兜底需要 Commit statuses 读写和 Contents 只读权限。使用 --smart-fallback=true 后，将 status --json 中的 smart_fallback_yaml 合并到工作流。路由和托管测试都可能消耗付费分钟。"
-			intro += "\n用 --smart-scheduling 为新任务选择设备和 VM 规格。最低 vCPU 默认跟随 --cpu。仅当任务可用更少的 CPU 运行时，才用 --scheduling-min-cpus N 调低下限（0 表示恢复默认）。明确指定的规格保持不变。"
+			intro += "\n用 --smart-scheduling 为新任务选择设备和 VM 规格。最低 vCPU 默认跟随 --cpu。仅当任务可用更少的 CPU 运行时，才用 --scheduling-min-cpus N 调低下限（0 表示恢复默认）。明确指定的规格保持不变。尚未连接仓库时，可单独运行 configure --smart-scheduling=true，仅为第一个仓库预设智能调度。"
 		}
 	}
 	if role == "runner" {
@@ -444,6 +445,14 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 		}
 		if err := read(); err != nil {
 			return op, err
+		}
+		if name == "configure" && f.NFlag() == 1 {
+			var only string
+			f.Visit(func(option *flag.Flag) { only = option.Name })
+			if only == "smart-scheduling" {
+				op.body = object{"smart_scheduling": smartScheduling}
+				return op, nil
+			}
 		}
 		if name == "reserve" && (maxRunners < 1 || maxRunners > 4) {
 			return op, errors.New("并发任务数须为 1 到 4 之间的整数")

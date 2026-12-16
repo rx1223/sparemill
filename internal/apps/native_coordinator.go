@@ -199,6 +199,12 @@ func (c *control) DesktopAction(ctx context.Context, action string, f map[string
 	case "app-connect":
 		url, err := c.startAppSetup(ctx, f["repository"], f["workflow_read"] == "true")
 		return map[string]string{"url": url}, err
+	case "first-scheduling":
+		enabled, err := nativeBool(f, "enabled")
+		if err != nil || enabled == nil {
+			return nil, errors.New("Invalid setting")
+		}
+		return nil, c.setFirstScheduling(*enabled)
 	case "configure":
 		cpus, e := strconv.Atoi(f["cpus"])
 		if e != nil {

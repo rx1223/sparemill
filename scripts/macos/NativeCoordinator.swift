@@ -2362,7 +2362,19 @@ private struct CoordinatorRepository: View {
                         Button(model.t("Manage Runner Pools…", "管理 Runner 池…")) { model.navigate(.pools) }
                     }
                 }
-                if configured || !stage.isEmpty { settings }
+                if configured || !stage.isEmpty {
+                    settings
+                } else {
+                    Section(model.t("First repository", "第一个仓库")) {
+                        Toggle(model.t("Smart Scheduling", "智能调度"), isOn: Binding(
+                            get: { model.status.flag("smart_scheduling") },
+                            set: { model.perform("first-scheduling", ["enabled": String($0)]) }
+                        ))
+                        Text(model.t("Choose a device and VM size automatically for the first repository you connect. You can change this later in Job defaults.",
+                                     "为第一个接入的仓库自动选择设备和虚拟机规格。连接后可在「任务默认设置」中更改。"))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                }
             }.formStyle(.grouped).disabled(model.busy)
             if configured || !stage.isEmpty { Divider(); saveBar }
         }

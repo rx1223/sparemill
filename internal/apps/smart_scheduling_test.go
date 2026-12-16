@@ -5,11 +5,14 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/rx1223/sparemill/internal/coordinator"
 	"github.com/rx1223/sparemill/internal/protocol"
+	"github.com/rx1223/sparemill/internal/store"
 )
 
 func TestSmartSchedulingSettingsPerRepository(t *testing.T) {
@@ -114,4 +117,82 @@ func TestSmartSchedulingHTTPRespectsReportedCapacity(t *testing.T) {
 	}
 	requireOK(t, client.ReportProgress(ctx, lease.ID, protocol.VMDeleted))
 	requireOK(t, client.Finish(ctx, lease.ID))
+}
+
+func TestFirstSchedulingPreference(t *testing.T) {
+	ctx := context.Background()
+	for _, mode := range []string{"app", "pat", "configure", "override"} {
+		t.Run(mode, func(t *testing.T) {
+			dir, _ := multiFixture(t, mode == "app")
+			file := filepath.Join(dir, "settings.json")
+			var old savedConfiguration
+			requireOK(t, store.Load(file, &old))
+			requireOK(t, store.Save(file, savedConfiguration{SchemaVersion: 1}))
+			h := openMulti(t, dir)
+			if mode == "app" {
+				requireOK(t, h.installConnection(old.Settings.Repository, *old.Settings.GitHubApp))
+			}
+			if h.current().statusReport()["smart_scheduling"] != false {
+				t.Fatal("enabled without opt-in")
+			}
+			_, err := h.DesktopAction(ctx, "first-scheduling", map[string]string{"enabled": "true"}, "en")
+			requireOK(t, err)
+			adminRequest(t, h.current(), "POST", "/cli/configure", `{"smart_scheduling":false}`, 200)
+			if h.current().statusReport()["smart_scheduling"] != false {
+				t.Fatal("could not disable")
+			}
+			adminRequest(t, h.current(), "POST", "/cli/configure", `{"smart_scheduling":true}`, 200)
+			for _, bad := range []string{`{"smart_scheduling":false,"token":"unused"}`, `{"smart_scheduling":false,"trusted_branches":true}`, `{"smart_scheduling":false,"scheduling_min_cpus":1}`} {
+				adminRequest(t, h.current(), "POST", "/cli/configure", bad, 400)
+			}
+			h.close()
+			h = openMulti(t, dir)
+			status := h.current().statusReport()
+			if status["configured"] != false || status["smart_scheduling"] != true || h.snapshot().find("").Settings != (coordinator.Settings{SmartScheduling: true}) {
+				t.Fatal("empty slot did not preserve just the preference")
+			}
+			switch mode {
+			case "app":
+				requireOK(t, h.addWithPool(ctx, appID(old.Settings.GitHubApp), "app", "", "org/first org/second", "", noDevices))
+				if h.snapshot().find("org/second").Settings.SmartScheduling || len(h.snapshot().Accounts) != 1 {
+					t.Fatal("batch inherited beyond first or lost App connection")
+				}
+			case "pat":
+				requireOK(t, h.addWithPool(ctx, "", "pat", "org/first", "", "fixture-first", noDevices))
+			default:
+				options := ""
+				if mode == "override" {
+					options = `,"smart_scheduling":false`
+				}
+				adminRequest(t, h.current(), "POST", "/cli/configure", `{"repository":"org/first","token":"fixture-first","cpus":2,"memory_mib":3072`+options+`}`, 200)
+			}
+			enabled := mode != "override"
+			before := h.snapshot().find("org/first").Settings
+			if before.SmartScheduling != enabled || before.SchedulingMinCPUs != 0 || (before.GitHubApp != nil) != (mode == "app") || (before.GitHubToken == "fixture-first") != (mode != "app") {
+				t.Fatal("incorrect first connection settings")
+			}
+			adminRequest(t, h.current(), "POST", "/cli/configure", `{"smart_scheduling":`+strconv.FormatBool(!enabled)+`}`, 400)
+			if h.snapshot().find("org/first").Settings != before {
+				t.Fatal("configured repository modified")
+			}
+			assignTestPool(t, h, "org/first", allDevices)
+			server := httptest.NewServer(h.current().deviceHandler())
+			client, _ := pairPoolDevice(t, h, server.URL)
+			l, err := client.Claim(ctx, 6, 16384, "arm64")
+			server.Close()
+			requireOK(t, err)
+			want := 6
+			if !enabled {
+				want = 2
+			}
+			if l == nil || l.CPUs != want {
+				t.Fatalf("first connection did not apply %d vCPUs", want)
+			}
+			h.close()
+			h = openMulti(t, dir)
+			if h.current().statusReport()["smart_scheduling"] != enabled {
+				t.Fatal("first repository lost setting on reopen")
+			}
+		})
+	}
 }

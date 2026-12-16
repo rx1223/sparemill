@@ -104,6 +104,10 @@ func (h *repositoryHub) addWithPool(ctx context.Context, id, mode, repo, repos, 
 			names[i] = available[j]
 		}
 	}
+	// Only the first repository in the initial selection inherits the
+	// empty slot's opt-in. Build its engine with the same setting we save.
+	selected := state.find("")
+	firstSmart := selected.Settings.Repository == "" && selected.Settings.SmartScheduling
 	added := make([]repositorySlot, len(names))
 	committed := false
 	defer func() {
@@ -132,7 +136,8 @@ func (h *repositoryHub) addWithPool(ctx context.Context, id, mode, repo, repos, 
 				if ctx.Err() != nil {
 					return
 				}
-				s := coordinator.Settings{Repository: names[i], CPUs: protocol.DefaultCPUs, MemoryMiB: protocol.DefaultMemoryMiB, AuthMode: mode, GitHubToken: token}
+				s := coordinator.Settings{Repository: names[i], CPUs: protocol.DefaultCPUs, MemoryMiB: protocol.DefaultMemoryMiB, AuthMode: mode, GitHubToken: token,
+					SmartScheduling: i == 0 && firstSmart}
 				if mode == "app" {
 					s.GitHubApp = source.App
 				}
@@ -172,6 +177,11 @@ func (h *repositoryHub) addWithPool(ctx context.Context, id, mode, repo, repos, 
 		if empty.engine != nil || empty.setup != nil || empty.retired {
 			return errChanged
 		}
+	}
+	// The user may change the preference or connect another repository
+	// while GitHub is checking permissions. Do not apply a stale opt-in.
+	if firstSmart != (empty != nil && empty.settings.SmartScheduling) {
+		return errChanged
 	}
 	h.mu.Lock()
 	next := h.copyLocked()
