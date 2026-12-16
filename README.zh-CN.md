@@ -1,16 +1,17 @@
 # <img src="docs/images/sparemill.svg" width="42" height="42" align="middle" alt=""> 余力（SpareMill）
 
-[English](README.md) · **简体中文**
+[English](README.md) · **简体中文** · [产品介绍](https://rx1223.github.io/sparemill/zh/)
 
 **用办公电脑的空闲资源运行 GitHub Actions。** 员工自己决定共享多少 CPU 和内存，也可以随时暂停接单。团队自托管的 **Coordinator** 将可信私库的任务分配给已配对设备。每台电脑上的 **Runner** 为每个任务新建 Ubuntu 24.04 虚拟机，结束后回收虚拟机和磁盘。
 
-## Mac 快速上手 · 1 分 20 秒
+> [!NOTE]
+> **[余力 v0.23.0](https://github.com/rx1223/sparemill/releases/tag/v0.23.0)** 新增可选的[智能调度](#智能调度)。Coordinator 根据排队任务和设备余量选择设备、分配新虚拟机的 CPU 和内存。明确指定的任务规格和运行中的虚拟机保持不变。
+
+## Mac 快速上手
 
 [下载应用](#下载) · [我收到了团队邀请](#员工怎样共享) · [我负责管理 CI](#管理员只需设置一次)
 
-https://github.com/user-attachments/assets/2286b068-5957-4d5b-b607-29842f5ee018
-
-[分章节播放](https://rx1223.github.io/sparemill/watch/zh/) · [下载 MP4 · 9.3 MB](docs/videos/SpareMill-Quickstart-Zh.mp4?raw=1)
+**[观看完整演示 · 1 分 52 秒](https://rx1223.github.io/sparemill/watch/zh/)** · [下载 MP4 · 9.9 MB](docs/videos/SpareMill-Quickstart-Zh.mp4?raw=1)
 
 | 从这里开始 | 演示内容 |
 | --- | --- |
@@ -18,8 +19,15 @@ https://github.com/user-attachments/assets/2286b068-5957-4d5b-b607-29842f5ee018
 | **[0:32](https://rx1223.github.io/sparemill/watch/zh/#t=32) · 员工** | 粘贴邀请，核对管理端地址，决定给自己保留多少资源。 |
 | **[0:48](https://rx1223.github.io/sparemill/watch/zh/#t=48) · 第一个任务** | 填写 `runs-on: sparemill`，查看任务运行和虚拟机回收。 |
 | **[1:02](https://rx1223.github.io/sparemill/watch/zh/#t=62) · 排查问题** | 查看磁盘空间，了解开启智能兜底后剩下的任务如何分配。 |
+| **[1:20](https://rx1223.github.io/sparemill/watch/zh/#t=80) · 智能共享** | 让 Runner 根据本机负载调整可共享的资源。 |
+| **[1:27](https://rx1223.github.io/sparemill/watch/zh/#t=87) · 智能调度** | 为仓库开启自动分配，设置每台虚拟机的最低 vCPU 数。 |
+| **双机模拟** | 对比 [2 个任务（1:35）](https://rx1223.github.io/sparemill/watch/zh/#t=95) 和 [8 个任务（1:41）](https://rx1223.github.io/sparemill/watch/zh/#t=101)，看看哪些任务需要托管兜底。 |
 
-视频使用虚构数据，GitHub 授权和任务分配画面为示意。
+视频使用示例数据。GitHub 授权和调度画面为示意，双机模拟展示资源分配，实际耗时取决于任务。
+
+**原版短片 · 1 分 20 秒**　下方可直接播放。新增的智能共享和智能调度请看上方完整版。
+
+https://github.com/user-attachments/assets/2286b068-5957-4d5b-b607-29842f5ee018
 
 <details>
 <summary>复制视频里的工作流</summary>
@@ -39,20 +47,17 @@ jobs:
 
 </details>
 
-> [!NOTE]
-> **[余力 v0.22.0](https://github.com/rx1223/sparemill/releases/tag/v0.22.0)** 新增可选的[智能共享](#智能共享)。电脑繁忙时，共享端会减少接单，负载回落后再按你设置的上限逐步恢复。正在运行的任务保留原有的虚拟机规格。
->
-> [管理多个仓库](#管理多个仓库) · [分配 Runner 池](#分配-runner-池) · [加入多个团队](#暂停共享切换团队或断开连接) · [GitHub 托管兜底](#可选的-github-托管兜底) · [缓存与任务分析](#缓存与任务分析)
+[管理多个仓库](#管理多个仓库) · [分配 Runner 池](#分配-runner-池) · [加入多个团队](#暂停共享切换团队或断开连接) · [GitHub 托管兜底](#可选的-github-托管兜底) · [缓存与任务分析](#缓存与任务分析)
 
 ## 下载
 
 | 我想做什么 | macOS | Linux |
 | --- | --- | --- |
-| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-linux-x64.tar.gz) |
-| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-linux-x64.tar.gz) |
+| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-linux-x64.tar.gz) |
+| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.22.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
+> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.23.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
 
 在 macOS 14 或更高版本上，运行共享端安装包，或解压管理端并将应用拖到「应用程序」。从「应用程序」打开 **SpareMill Runner（余力共享端）** 或 **SpareMill Coordinator（余力管理端）**。访达中的名称跟随系统语言。关闭窗口后，可从菜单栏重新打开。
 
@@ -388,6 +393,8 @@ runs-on: sparemill
 
 在 Coordinator v0.23.0 中打开「仓库 → 任务默认设置 → 智能调度」，再点「验证并保存」。此功能按仓库开启，默认关闭。继续使用 `runs-on: sparemill` 或已有的[智能兜底](#智能兜底)配置即可。单独开启智能调度不会启用 GitHub 托管。
 
+还没接入仓库时，可先打开「仓库 → 第一个仓库 → 智能调度」，或运行 `"$coord" configure --smart-scheduling=true`。即使首次同时勾选多个仓库，此设置也只对第一个仓库生效。
+
 Runner 上报当前能提供的 CPU 和内存，已计入[智能共享](#智能共享)对额度的调整。Coordinator 根据待跑任务数、设备余量和并发名额安排新 VM，每台 VM 另计 512 MiB 虚拟化开销。可选设备少的任务优先。任务少时可以给单个任务更多资源，排队时则优先让更多任务接单。运行中的 VM 保持原规格。
 
 - CPU 和内存下限默认跟随仓库设置。如果任务能用更少的 CPU 运行，可调低「每台虚拟机最低 vCPU 数」。内存不会低于仓库设置。明确指定规格的标签（如 `sparemill-4cpu-8gib`）始终按指定规格执行。
@@ -543,7 +550,7 @@ go build -o dist/sparemill-runner ./cmd/runner
 
 在 Mac 上运行 [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) 可验证邀请解析、设置冲突、仓库切换和重启判断。测试使用样例数据，不会替换已安装的应用。
 
-运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.22.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.22.0)。
+运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.23.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.23.0)。
 
 两个程序都支持 `--version`、`--no-browser` 和 `--data-dir`。使用 `--no-browser` 可只启动服务，不打开面板。无桌面的 Coordinator 可以通过 SSH 转发本地管理端口 8786，再在管理员浏览器里打开程序输出的本机会话入口。请妥善保管该地址。用户状态默认位于 macOS 的 `~/Library/Application Support/Local CI/` 或 Linux 的 `$XDG_CONFIG_HOME/Local CI/`（默认 `~/.config/Local CI/`）。配置使用仅当前账户可读写的文件，设备端只保存自己的凭据。管理员的 GitHub token 保存在 Coordinator 端。生产试点应使用公司管理的账户和加密磁盘。
 

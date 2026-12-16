@@ -41,9 +41,24 @@ func TestWatchPlayers(t *testing.T) {
 			t.Fatal(err)
 		}
 		media := "SpareMill-Quickstart-" + suffix
-		for _, want := range []string{"<video controls playsinline", media + ".mp4", media + ".jpg", "#t=32", "#t=62"} {
+		home, sharing, scheduling := "../../", "Smart Sharing", "Smart Scheduling"
+		if lang == "zh" {
+			home, sharing, scheduling = "../../zh/", "智能共享", "智能调度"
+		}
+		for _, want := range []string{
+			"<video controls playsinline", media + ".mp4?v=0.23.0", media + ".jpg?v=0.23.0",
+			`class="brand" href="` + home + `"`, "1:52", sharing, scheduling,
+		} {
 			if !strings.Contains(string(page), want) {
 				t.Errorf("%s missing %s", lang, want)
+			}
+		}
+		next := string(page)
+		for _, start := range []string{"4", "32", "48", "62", "80", "87", "95", "101"} {
+			var ok bool
+			_, next, ok = strings.Cut(next, `href="#t=`+start+`"><time datetime="PT`+start+`S">`)
+			if !ok {
+				t.Fatalf("%s missing or out of order chapter at %ss", lang, start)
 			}
 		}
 		for _, ext := range []string{".mp4", ".jpg"} {

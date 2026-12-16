@@ -126,5 +126,9 @@ func main() {
 		if err := publishWatch(os.Args[4], os.Args[3]); err != nil {
 			log.Fatal(err)
 		}
+		icons := filepath.Join(filepath.Dir(os.Args[4]), "scripts", "macos", "icons")
+		if err := publishHome(os.Args[1], os.Args[3], icons); err != nil {
+			log.Fatal(err)
+		}
 	}
 }

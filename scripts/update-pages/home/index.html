@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="{{t "en" "zh-Hans"}}">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>{{t "SpareMill — Run GitHub Actions on your team’s computers" "SpareMill 余力｜用团队的闲置电脑跑 GitHub Actions"}}</title>
+  <meta name="description" content="{{t "Share spare CPU and memory across trusted team computers. Each GitHub Actions job runs in a fresh Ubuntu VM that is deleted when the job finishes." "让团队的 Mac 和 Linux 电脑共享闲置算力。GitHub Actions 的每个任务都使用独立的 Ubuntu 虚拟机，任务结束即删除。"}}">
+  <meta name="theme-color" content="#f8faf7">
+  <link rel="icon" href="{{.Base}}watch/sparemill.svg">
+  <link rel="alternate" hreflang="en" href="https://rx1223.github.io/sparemill/">
+  <link rel="alternate" hreflang="zh-Hans" href="https://rx1223.github.io/sparemill/zh/">
+  <link rel="stylesheet" href="{{.Base}}site.css?v={{.Tag}}">
+  <script defer src="{{.Base}}site.js?v={{.Tag}}"></script>
+</head>
+<body id="top">
+<a class="skip" href="#main">{{t "Skip to content" "跳到正文"}}</a>
+<svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg"><defs>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+  <symbol id="down" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/></symbol>
+  <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+  <symbol id="laptop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="12" rx="2"/><path d="M2 19h20"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="m7 4 12 8-12 8z" fill="currentColor"/></symbol>
+  <symbol id="code" viewBox="0 0 24 24"><path d="m7 8-4 4 4 4m10-8 4 4-4 4M14 4l-4 16"/></symbol>
+  <symbol id="copy-icon" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1"/></symbol>
+</defs></svg>
+<header><div class="wrap nav">
+  <a class="brand" href="#top"><img src="{{.Base}}watch/sparemill.svg" width="38" height="38" alt="">SpareMill</a>
+  <nav aria-label="{{t "Explore" "页面导航"}}">
+    <a href="#start">{{t "How it works" "工作原理"}}</a>
+    <a href="#scheduling">{{t "Scheduling" "智能调度"}}</a>
+    <a href="{{.Docs}}">{{t "Docs" "使用文档"}} <span aria-hidden="true">↗</span></a>
+  </nav>
+  <div class="links"><a id="lang" href="{{.Other}}" lang="{{t "zh-Hans" "en"}}"><svg><use href="#globe"/></svg>{{t "中文" "English"}}</a>
+    <a class="github" href="{{.Repo}}">GitHub <span aria-hidden="true">↗</span></a>
+  </div>
+</div></header>
+<main id="main">
+<section class="hero"><div class="wrap intro">
+  <div class="pitch">
+    <a href="#scheduling" class="news"><b>{{.Tag}}</b>{{t "Smart Scheduling" "智能调度"}}<svg><use href="#arrow"/></svg></a>
+    <h1>{{if eq .Lang "en"}}Run CI on the<br>computers you<br><em>already own.</em>{{else}}用团队的<br><em>闲置算力</em>跑 CI{{end}}</h1>
+    <p>{{t "Run GitHub Actions on your team’s Macs and Linux machines. Each job gets a fresh VM. Each teammate decides how much to share." "让团队的 Mac 和 Linux 电脑接手 GitHub Actions 任务。每个任务都有独立的虚拟机，每位成员都能决定何时共享、共享多少。"}}</p>
+    <div class="actions"><a class="btn primary" href="#download"><svg><use href="#down"/></svg>{{t "Get SpareMill" "下载余力"}}</a>
+      <a class="btn video-link" href="{{.Player}}"><svg><use href="#play"/></svg>{{t "Watch demo" "观看演示"}} <span>1:52</span></a></div>
+  </div>
+  <div class="art"><img width="660" height="490" src="{{.Base}}fleet.svg?v={{.Tag}}" alt="{{t "Two laptops connected to one SpareMill Coordinator" "两台电脑与一台余力 Coordinator 相连"}}"></div>
+</div></section>
+<section class="how section wrap" id="start">
+  <div class="eyebrow">{{t "How it works" "工作原理"}}</div>
+  <h2>{{t "How a job runs on your team’s hardware" "从提交代码到回收虚拟机"}}</h2>
+  <div class="tour">
+    <div class="steps">
+      <a href="{{.Player}}#t=4" data-time="4"><i>01</i><div><h3>{{t "Connect a private repo" "连接私有仓库"}}</h3><p>{{t "Set up Coordinator on an always-on host. Choose a GitHub App or token, then invite trusted devices." "在常开的电脑上启动 Coordinator，用 GitHub App 或令牌接入仓库，邀请可信设备。"}}</p></div></a>
+      <a href="{{.Player}}#t=32" data-time="32"><i>02</i><div><h3>{{t "Choose what to share" "选择共享额度"}}</h3><p>{{t "Paste the invitation into Runner. Reserve CPU and memory for your work, set hours or pause anytime." "在 Runner 里粘贴邀请，为自己的工作保留 CPU 和内存。可以设共享时段，也能随时暂停。"}}</p></div></a>
+      <a href="{{.Player}}#t=48" data-time="48"><i>03</i><div><h3>{{t "Run a job and clean up" "接单、运行、自动清理"}}</h3><p>{{t "Use the label below in your workflow. Runner creates an Ubuntu 24.04 VM, runs the job and deletes the VM and its disk." "在工作流中使用下面的标签。Runner 创建 Ubuntu 24.04 虚拟机，跑完任务后删除虚拟机和磁盘。"}}</p></div></a>
+      <div class="snippet"><svg><use href="#code"/></svg><code>runs-on: <strong>sparemill</strong></code><button id="copy" hidden><svg><use href="#copy-icon"/></svg><span aria-live="polite">{{t "Copy" "复制"}}</span></button></div>
+    </div>
+    <figure>
+      <video playsinline controls preload="none" width="1600" height="900" aria-label="{{t "Sample setup and scheduling walkthrough" "上手与调度演示，使用示例数据"}}" poster="{{.Media}}.jpg?v={{.Tag}}" src="{{.Media}}.mp4?v={{.Tag}}"></video>
+      <figcaption><span>{{t "Mac demo · Sample data" "Mac 演示 · 示例数据"}}</span><a href="{{.Player}}">{{t "All chapters" "全部章节"}} ↗</a></figcaption>
+    </figure>
+  </div>
+</section>
+<section id="scheduling" class="dark">
+ <div class="wrap section">
+  <div class="eyebrow">{{t "Smart Scheduling" "智能调度"}}</div>
+  <h2>{{t "How many jobs can run locally?" "两台电脑能接多少任务？"}}</h2>
+  <p class="lead">{{t "Try two or eight jobs. Each computer offers 6 vCPUs, 32 GiB of memory and four VM slots. The default job requests 2 vCPUs and 3 GiB." "试试同时提交 2 个或 8 个任务。每台电脑可共享 6 核、32 GiB，最多同时运行 4 台虚拟机。每个任务默认申请 2 核和 3 GiB。"}}</p>
+  <div class="example">
+    <div class="controls">
+      <fieldset><legend>{{t "Queued jobs" "待跑任务"}}</legend>
+        <div class="pills">
+          <label><input type="radio" name="count" value="2"><span>{{t "2 jobs" "2 个任务"}}</span></label>
+          <label><input type="radio" name="count" value="8" checked><span>{{t "8 jobs" "8 个任务"}}</span></label>
+        </div>
+      </fieldset>
+      <fieldset><legend>{{t "VM sizing" "虚拟机规格"}}</legend>
+       <label class="option"><input type="radio" name="mode" value="fixed"><span>{{t "Fixed at 2 vCPUs" "固定 2 核"}}</span></label>
+       <label class="option"><input type="radio" name="mode" value="smart" checked><span>{{t "Smart · 2 vCPU minimum" "智能调度 · 最低 2 核"}}</span></label>
+       <label class="option"><input type="radio" name="mode" value="flex"><span>{{t "Smart · 1 vCPU minimum" "智能调度 · 最低 1 核"}}</span></label>
+      </fieldset>
+    </div>
+    <div class="results" aria-live="polite" aria-atomic="true">
+      <div class="totals"><strong><span id="local">6</span> {{t "local" "个本地任务"}}</strong><span class="hosted"> <b id="hosted">2</b> GitHub Hosted</span></div>
+      {{range $key := .Hosts}}
+      <div class="host"><svg><use href="#laptop"/></svg><b>{{$key}}</b><span class="stat">6 vCPU · 9 GiB</span></div>
+      <div class="bars"><span>2 vCPU</span><span>2 vCPU</span><span>2 vCPU</span></div>
+      {{end}}
+      <p id="outcome">{{t "Three jobs fit on each computer. The last two need GitHub Hosted when the route closes." "每台电脑能接 3 个任务。如果路由窗口结束时仍没有更多本地设备就绪，剩下 2 个由 GitHub 托管。"}}</p>
+    </div>
+  </div>
+  <div class="caveat"><p>{{t "Simulated allocations with Smart Fallback enabled and local VMs ready in time. Each block is one VM. Smaller VMs may take longer. GitHub Hosted can incur charges." "以上是启用智能兜底、且本地虚拟机及时就绪时的模拟分配。每块代表一台虚拟机。降低规格可能延长运行时间，使用 GitHub 托管可能产生费用。"}}</p>
+    <a class="more" href="{{.Player}}#t=87">{{t "Watch setup" "查看设置演示"}} <svg><use href="#arrow"/></svg></a></div>
+  <noscript><p>{{t "With a 1 vCPU minimum, eight jobs fit at 2, 2, 1 and 1 vCPU per host. Enable JavaScript to change the example." "最低 1 核时，每台电脑按 2、2、1、1 核接满 4 个任务。启用 JavaScript 可切换示例。"}}</p></noscript>
+ </div>
+</section>
+<section id="download" class="section wrap">
+  <div class="eyebrow">{{t "Downloads" "下载"}} · {{.Tag}}</div>
+  <h2>{{t "Pick your role" "按角色选择应用"}}</h2>
+  <div class="roles">
+    <article><img alt="" width="68" height="68" src="{{.Base}}coordinator.svg">
+      <h3>Coordinator</h3>
+      <h4>{{t "I manage CI" "我负责管理 CI"}}</h4>
+      <p>{{t "Connect repositories, assign devices to Runner Pools and see why jobs are waiting. Turn on Smart Scheduling in Job defaults for each repository." "连接仓库，用 Runner 池指定哪些设备能接单，查看任务等待原因。在每个仓库的「任务默认设置」中开启智能调度。"}}</p>
+      <a class="btn primary" href="{{.File}}sparemill-coordinator-macos-universal.zip"><svg><use href="#down"/></svg>{{t "Coordinator for macOS" "下载 macOS 管理端"}}<small>.zip</small></a>
+      <div class="linux">Linux <a href="{{.File}}sparemill-coordinator-linux-x64.tar.gz">x64</a><a href="{{.File}}sparemill-coordinator-linux-arm64.tar.gz">ARM64</a></div>
+      <a class="more" href="{{.Guide}}#{{t "set-up-the-coordinator" "管理员只需设置一次"}}">{{t "Administrator guide" "管理员指南"}} <svg><use href="#arrow"/></svg></a>
+    </article>
+    <article><img alt="" width="68" height="68" src="{{.Base}}runner.svg">
+      <h3>Runner</h3>
+      <h4>{{t "I have an invitation" "我收到了团队邀请"}}</h4>
+      <p>{{t "Share with your team on your own schedule. Smart Sharing reduces new work when your computer gets busy. The Mac installer includes Multipass." "按自己的时间表与团队共享。开启智能共享后，电脑忙时会减少新任务。Mac 安装包已包含运行虚拟机所需的 Multipass。"}}</p>
+      <a class="btn primary" href="{{.File}}sparemill-runner-macos-universal.pkg"><svg><use href="#down"/></svg>{{t "Runner for macOS" "下载 macOS 共享端"}}<small>.pkg</small></a>
+      <div class="linux">Linux <a href="{{.File}}sparemill-runner-linux-x64.tar.gz">x64</a><a href="{{.File}}sparemill-runner-linux-arm64.tar.gz">ARM64</a></div>
+      <a class="more" href="{{.Guide}}#{{t "share-a-computer" "员工怎样共享"}}">{{t "Team member guide" "团队成员指南"}} <svg><use href="#arrow"/></svg></a>
+    </article>
+  </div>
+  <p class="note">{{t "Requires macOS 14 or later. Mac downloads lack Apple Developer ID signatures and notarization. Follow your organization’s installation policy." "需要 macOS 14 或更高版本。Mac 下载包尚无 Apple Developer ID 签名和公证，请遵循组织的安装政策。"}} <a href="{{.File}}SHA256SUMS.txt">{{t "Verify checksums" "校验文件"}}</a> · <a href="{{.Notes}}">{{t "Release notes" "发布说明"}}</a></p>
+</section>
+<section class="wrap faq">
+ <h2>{{t "Before you start" "开始之前"}}</h2>
+ <div>
+  <details><summary>{{t "Which workflows can I run?" "可以运行哪些工作流？"}}</summary><p>{{t "SpareMill runs Linux jobs from trusted private repositories. The default policy accepts pushes and manual runs on the default branch. Xcode and Windows jobs need their existing environments." "余力适用于可信私库的 Linux 任务。默认接收默认分支的推送和手动运行。Xcode 与 Windows 任务仍需原有环境。"}}</p></details>
+  <details><summary>{{t "Who can see my code?" "谁能看到我的代码？"}}</summary><p>{{t "Use only trusted devices. A host administrator can potentially access code and secrets inside a VM. A fresh VM helps separate jobs but cannot protect them from its host." "只使用可信设备。宿主机管理员可能访问虚拟机内的代码和密钥。一次性虚拟机有助于隔离任务，但无法防范宿主机管理员。"}}</p></details>
+  <details><summary>{{t "Do employees need a public IP?" "员工的电脑需要公网 IP 吗？"}}</summary><p>{{t "No. Runner connects to Coordinator using the address in the invitation. Use a reachable internal HTTPS endpoint over a company network or VPN." "不需要。Runner 使用邀请中的地址连接 Coordinator。可以通过公司内网或 VPN 提供可访问的 HTTPS 地址。"}} <a href="{{.Guide}}#{{t "connect-devices-without-a-public-ip-address" "没有公网地址时怎样连接"}}">{{t "Network setup" "网络设置"}}</a></p></details>
+  <details><summary>{{t "Will jobs automatically fall back to GitHub?" "会自动切到 GitHub 托管吗？"}}</summary><p>{{t "The sparemill label alone waits for a local device. For automatic fallback, enable Smart Fallback in Coordinator and add the route step to your workflow. GitHub may bill hosted minutes." "仅使用 sparemill 标签的任务会等待本地设备。开启智能兜底并在工作流中加入路由步骤后，未能及时在本地就绪的任务才会转到 GitHub 托管，可能产生费用。"}} <a href="{{.Guide}}#{{t "smart-fallback" "智能兜底"}}">{{t "Routing guide" "路由指南"}}</a></p></details>
+ </div>
+</section>
+</main>
+<footer><div class="wrap"><a class="brand" href="#top"><img alt="" width="29" height="29" src="{{.Base}}watch/sparemill.svg">SpareMill</a>
+ <a href="{{.Repo}}">GitHub ↗</a><a href="{{.Docs}}">{{t "Documentation" "文档"}}</a><a href="{{.Notes}}">{{.Tag}}</a>
+</div></footer>
+</body></html>

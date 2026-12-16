@@ -1,16 +1,17 @@
 # <img src="docs/images/sparemill.svg" width="42" height="42" align="middle" alt=""> SpareMill
 
-**English** · [简体中文](README.zh-CN.md)
+**English** · [简体中文](README.zh-CN.md) · [Product tour](https://rx1223.github.io/sparemill/)
 
 **Run GitHub Actions on the spare capacity of your team’s work computers.** Employees choose how much CPU and memory to share and when to pause. A self-hosted **Coordinator** assigns jobs from trusted private repositories to paired devices. Each **Runner** creates a fresh Ubuntu 24.04 VM per job and deletes it along with its disk afterward.
 
-## Mac quick start · 1:20
+> [!NOTE]
+> **[SpareMill v0.23.0](https://github.com/rx1223/sparemill/releases/tag/v0.23.0)** adds optional [Smart Scheduling](#smart-scheduling). Coordinator uses the queue and available devices to place jobs and size new VMs. Explicit size labels and running VMs keep their settings.
+
+## Mac quick start
 
 [Download the apps](#downloads) · [I have a team invitation](#share-a-computer) · [I manage CI](#set-up-the-coordinator)
 
-https://github.com/user-attachments/assets/eac35d60-69e8-41ba-b12e-077195580c44
-
-[Watch with chapters](https://rx1223.github.io/sparemill/watch/en/) · [Download MP4 · 9.5 MB](docs/videos/SpareMill-Quickstart-En.mp4?raw=1)
+**[Watch the full walkthrough · 1:52](https://rx1223.github.io/sparemill/watch/en/)** · [Download MP4 · 9.9 MB](docs/videos/SpareMill-Quickstart-En.mp4?raw=1)
 
 | Start here | What you'll see |
 | --- | --- |
@@ -18,8 +19,15 @@ https://github.com/user-attachments/assets/eac35d60-69e8-41ba-b12e-077195580c44
 | **[0:32](https://rx1223.github.io/sparemill/watch/en/#t=32) · Employee** | Paste the invitation, check the host and decide how much to share. |
 | **[0:48](https://rx1223.github.io/sparemill/watch/en/#t=48) · First job** | Add `runs-on: sparemill`, watch the job finish and see the VM disappear. |
 | **[1:02](https://rx1223.github.io/sparemill/watch/en/#t=62) · Troubleshooting** | Check free disk space and see how optional Smart Fallback routes the remaining work. |
+| **[1:20](https://rx1223.github.io/sparemill/watch/en/#t=80) · Smart Sharing** | Let Runner adjust how much it shares as your computer gets busy. |
+| **[1:27](https://rx1223.github.io/sparemill/watch/en/#t=87) · Smart Scheduling** | Enable automatic placement for a repository and set the minimum vCPUs per VM. |
+| **Two-Mac simulation** | Compare [2 jobs (1:35)](https://rx1223.github.io/sparemill/watch/en/#t=95) with [8 jobs (1:41)](https://rx1223.github.io/sparemill/watch/en/#t=101) and see which jobs need hosted fallback. |
 
-The walkthrough uses sample data. The GitHub approval and job routing screens are illustrations.
+The walkthrough uses sample data and illustrates GitHub approval, scheduling and routing. The simulation shows allocations. Actual runtimes depend on the workload.
+
+**Original walkthrough · 1:20** — Play it below. The full video above adds Smart Sharing and Smart Scheduling.
+
+https://github.com/user-attachments/assets/eac35d60-69e8-41ba-b12e-077195580c44
 
 <details>
 <summary>Copy the workflow from the video</summary>
@@ -39,20 +47,17 @@ jobs:
 
 </details>
 
-> [!NOTE]
-> **[SpareMill v0.22.0](https://github.com/rx1223/sparemill/releases/tag/v0.22.0)** adds optional [Smart Sharing](#smart-sharing). When your computer is busy, Runner takes on less work. As capacity returns, it accepts more jobs within your limits. Running jobs keep their VM sizes.
->
-> [Manage repositories](#manage-multiple-repositories) · [Assign Runner Pools](#assign-runner-pools) · [Join multiple teams](#pause-change-teams-or-disconnect) · [GitHub-hosted fallback](#optional-github-hosted-fallback) · [Caches and job insights](#caches-and-job-insights)
+[Manage repositories](#manage-multiple-repositories) · [Assign Runner Pools](#assign-runner-pools) · [Join multiple teams](#pause-change-teams-or-disconnect) · [GitHub-hosted fallback](#optional-github-hosted-fallback) · [Caches and job insights](#caches-and-job-insights)
 
 ## Downloads
 
 | I want to… | macOS | Linux |
 | --- | --- | --- |
-| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-linux-x64.tar.gz) |
-| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-linux-x64.tar.gz) |
+| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-linux-x64.tar.gz) |
+| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.22.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
+> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.23.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
 
 On macOS 14 or later, run the Runner installer or unzip Coordinator and move the app to Applications. Open **SpareMill Runner** or **SpareMill Coordinator** from Applications. When macOS uses Simplified Chinese, Finder shows **余力共享端** and **余力管理端**, respectively. Reopen either app from the menu bar.
 
@@ -408,6 +413,8 @@ By default the VM size comes from the repository settings unless the label inclu
 
 In Coordinator v0.23.0, open **Repositories → Job defaults → Smart Scheduling**, then **Verify and Save**. This is optional for each repository. Keep using `runs-on: sparemill` or your existing [Smart Fallback](#smart-fallback) route. Scheduling alone does not enable GitHub Hosted.
 
+Before connecting your first repository, you can turn on **Repositories → First repository → Smart Scheduling** or run `"$coord" configure --smart-scheduling=true`. That preference applies only to the first repository you connect, even if you select several at once.
+
 Runner reports how much CPU and memory it can offer now, including any reductions from [Smart Sharing](#smart-sharing). Coordinator plans new VMs across eligible devices, accounts for parallel slots and reserves 512 MiB per VM for virtualization. It favors jobs with fewer matching devices. A small queue can use more per job. A busy queue shares the available resources. Running VMs keep their size.
 
 - The repository defaults are the minimums. For jobs that can tolerate fewer CPUs, lower **Minimum vCPUs per VM**. Memory never goes below the configured amount. A size label such as `sparemill-4cpu-8gib` is always exact.
@@ -564,7 +571,7 @@ go build -o dist/sparemill-runner ./cmd/runner
 
 On macOS, run [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) to check invitation handling, settings conflicts, repository switching and restart decisions. The checks use sample data and leave installed apps alone.
 
-Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.22.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.22.0).
+Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.23.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.23.0).
 
 Both binaries support `--version`, `--no-browser` and `--data-dir`. Use `--no-browser` to start the service without opening a panel. For a headless Coordinator, forward its local management port 8786 over SSH and open the local session URL printed by the app in the administrator's browser. Keep that URL private. State is stored in `~/Library/Application Support/Local CI/` on macOS and `$XDG_CONFIG_HOME/Local CI/` on Linux (default `~/.config/Local CI/`). Only the current account can read and write configuration files. Each device stores its own credential and the administrator's GitHub token stays on Coordinator. Use company-managed accounts and encrypted disks for a production pilot.
 
