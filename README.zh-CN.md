@@ -40,7 +40,7 @@ jobs:
 </details>
 
 > [!NOTE]
-> **[余力 v0.21.0](https://github.com/rx1223/sparemill/releases/tag/v0.21.0)** 支持从[共用的 Ubuntu 模板](#接到任务后再启动虚拟机)按需启动虚拟机，空闲时模板不占 CPU 和内存。专用设备可按需开启[预热池](#为下一个任务预热虚拟机)。两个 Mac App 都支持[登录时打开](#登录-mac-时自动打开)和[更新提醒](#mac-软件自动更新)。
+> **[余力 v0.22.0](https://github.com/rx1223/sparemill/releases/tag/v0.22.0)** 新增可选的[智能共享](#智能共享)。电脑繁忙时，共享端会减少接单，负载回落后再按你设置的上限逐步恢复。正在运行的任务保留原有的虚拟机规格。
 >
 > [管理多个仓库](#管理多个仓库) · [分配 Runner 池](#分配-runner-池) · [加入多个团队](#暂停共享切换团队或断开连接) · [GitHub 托管兜底](#可选的-github-托管兜底) · [缓存与任务分析](#缓存与任务分析)
 
@@ -48,11 +48,11 @@ jobs:
 
 | 我想做什么 | macOS | Linux |
 | --- | --- | --- |
-| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.21.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.21.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.21.0/sparemill-runner-linux-x64.tar.gz) |
-| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.21.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.21.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.21.0/sparemill-coordinator-linux-x64.tar.gz) |
+| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-runner-linux-x64.tar.gz) |
+| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.22.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.21.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
+> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.22.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
 
 在 macOS 14 或更高版本上，运行共享端安装包，或解压管理端并将应用拖到「应用程序」。从「应用程序」打开 **SpareMill Runner（余力共享端）** 或 **SpareMill Coordinator（余力管理端）**。访达中的名称跟随系统语言。关闭窗口后，可从菜单栏重新打开。
 
@@ -531,7 +531,7 @@ go build -o dist/sparemill-runner ./cmd/runner
 
 在 Mac 上运行 [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) 可验证邀请解析、设置冲突、仓库切换和重启判断。测试使用样例数据，不会替换已安装的应用。
 
-运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.21.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.21.0)。
+运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.22.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.22.0)。
 
 两个程序都支持 `--version`、`--no-browser` 和 `--data-dir`。使用 `--no-browser` 可只启动服务，不打开面板。无桌面的 Coordinator 可以通过 SSH 转发本地管理端口 8786，再在管理员浏览器里打开程序输出的本机会话入口。请妥善保管该地址。用户状态默认位于 macOS 的 `~/Library/Application Support/Local CI/` 或 Linux 的 `$XDG_CONFIG_HOME/Local CI/`（默认 `~/.config/Local CI/`）。配置使用仅当前账户可读写的文件，设备端只保存自己的凭据。管理员的 GitHub token 保存在 Coordinator 端。生产试点应使用公司管理的账户和加密磁盘。
 
