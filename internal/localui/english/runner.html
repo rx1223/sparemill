@@ -12,8 +12,11 @@
     <div class="row" style="font-variant-numeric:tabular-nums">
       <p>Local runners active <strong>{{.RunningCount}} / {{.MaxRunners}}</strong></p>
       {{if eq .Stage "running"}}<p>{{if gt .RunningCount 1}}Longest elapsed{{else}}Elapsed{{end}} <strong role="timer" data-elapsed="{{.ElapsedSeconds}}">{{.ElapsedLabel}}</strong></p>{{end}}
+      {{if or .WarmVMs (and $.WarmPool (eq $.Phase "share"))}}<p>Warm Pool · <strong>{{.WarmReady}}</strong> ready · <strong>{{.Warming}}</strong> preparing</p>{{end}}
       {{if .AllocatedCPU}}<p>{{if gt .MaxRunners 1}}Total VM allocation{{else}}Allocated to VM{{end}} <strong>{{.AllocatedCPU}} vCPU · {{.AllocatedMemoryLabel}}</strong></p>{{end}}
     </div>
+    {{if eq .WarmError "image"}}<p role="status" class="notice">The VM image could not be prepared. Runner can still start jobs on demand.</p>{{end}}
+    {{if eq .WarmError "capacity"}}<p role="status" class="muted">Warm Pool is waiting for shared resources to become available.</p>{{end}}
     {{end}}
     {{if .Message}}<p role="status">{{tr .Message}}</p>{{end}}
   </div>
@@ -137,6 +140,7 @@
   {{if .CapacityKnown}}
   <p>This computer has {{.CPUs}} logical CPUs and about {{printf "%.1f" .TotalGiB}} GiB of memory. With these settings and the memory currently available, it can share {{.OfferCPUs}} vCPUs and about {{printf "%.1f" .OfferGiB}} GiB.</p>
   <form method="post" action="/settings">
+    <input type="hidden" name="revision" value="{{.ReserveRevision}}">
     <div class="row">
       <label>CPUs to keep for this computer<input name="cpus" type="number" min="0" max="{{.CPUs}}" value="{{.ReserveCPUs}}" required></label>
       <label>Memory to keep (GiB)<input name="memoryGiB" type="number" min="0" max="{{.TotalGiB}}" value="{{.ReserveGiB}}" step="any" required></label>
@@ -146,6 +150,8 @@
     <input type="hidden" name="onlyOnAC" value="off">
     <p class="muted">Runner checks the VM storage volume for free space before each job. An active job can finish if the power source changes.</p>
     <label>Maximum parallel VMs across all teams (1–4)<input type="number" name="max_runners" min="1" max="4" value="{{.MaxRunners}}" required></label>
+    <label>Warm Pool size (0 turns it off)<input type="number" name="warm_pool" min="0" max="{{.MaxRunners}}" value="{{.WarmPool}}" required></label>
+    <p class="muted">Keep VMs ready for jobs that request 2 vCPU and 3 GiB without Docker. Each single-use VM counts against your slot, CPU and memory limits from the start, including 512 MiB of overhead.</p>
     <label><input type="checkbox" name="idleOnly" {{if .IdleOnly}}checked{{end}}> Accept new jobs only after 15 minutes of inactivity</label>
     <input type="hidden" name="idleOnly" value="off">
     <p class="muted">{{if .MacOS}}Inactivity is measured from the last keyboard, mouse, or other input.{{else}}Inactivity is measured from when your desktop reports that this computer is idle.{{end}}</p>

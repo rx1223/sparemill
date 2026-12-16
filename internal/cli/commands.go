@@ -25,7 +25,7 @@ var ErrReported = errors.New("command failed")
 
 func Help(role string, english bool) string {
 	common := "  status\n  connection pause|resume|switch|disconnect --id ID\n  skills show | prompts | install --dir DIR\n  service stop\n"
-	commands := "  diagnostics\n  pair --url URL --name NAME --code-stdin [--add]\n  reserve --cpu N --memory 8GiB [--only-on-ac=true|false] [--idle-only=true|false] [--max-runners 1-4] [--schedule off|daily@HH:MM-HH:MM|weekdays@HH:MM-HH:MM]\n  start | pause [--for 1h | --until tomorrow|RFC3339]\n"
+	commands := "  diagnostics\n  pair --url URL --name NAME --code-stdin [--add]\n  reserve --cpu N --memory 8GiB [--only-on-ac=true|false] [--idle-only=true|false] [--max-runners 1-4] [--warm-pool 0-4] [--schedule off|daily@HH:MM-HH:MM|weekdays@HH:MM-HH:MM]\n  start | pause [--for 1h | --until tomorrow|RFC3339]\n"
 	if role == "coordinator" {
 		commands = `  github connect (--personal | --org ORGANIZATION) [--workflow-read] [--variables-write] [--smart-fallback-permissions]
   github connect --repo OWNER/REPO [--workflow-read]
@@ -66,6 +66,13 @@ func Help(role string, english bool) string {
 			intro += "\n使用 --pem-stdin 从管道或文件重定向读取 UTF-8 私钥（最大 32 KiB）。私钥可用于此 App 的全部安装。"
 			intro += "\n仅在信任所有有写权限的人时开启 --trusted-branches=true。同仓且目标为默认分支的 PR 在审核前即可运行。其他分支的推送和手动运行还需 Contents 只读权限。"
 			intro += "\n新建 GitHub App 时可加 --smart-fallback-permissions。智能兜底需要 Commit statuses 读写和 Contents 只读权限。使用 --smart-fallback=true 后，将 status --json 中的 smart_fallback_yaml 合并到工作流。路由和托管测试都可能消耗付费分钟。"
+		}
+	}
+	if role == "runner" {
+		if english {
+			intro += "\n--warm-pool defaults to 0 (off). Each idle VM uses one slot, 2 vCPU and 3 GiB plus 512 MiB overhead within your sharing limits."
+		} else {
+			intro += "\n--warm-pool 默认为 0（关闭）。每台预热虚拟机占用 1 个并发名额、2 vCPU 和 3 GiB 内存，另有 512 MiB 开销，均计入共享上限。"
 		}
 	}
 	return "sparemill-" + role + " [--data-dir DIR] [COMMAND] [--json]\n\n" + intro + "\n" + common + commands
@@ -410,7 +417,7 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 		var repo, defaultArch, authMode string
 		var fromStdin bool
 		var onlyOnAC, idleOnly, autoRetry, trustedBranches, docker, hosted, smart bool
-		var maxRunners int
+		var maxRunners, warmPool int
 		var schedule string
 		if name == "configure" {
 			f.StringVar(&repo, "repo", "", "")
@@ -426,6 +433,7 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 			f.BoolVar(&onlyOnAC, "only-on-ac", false, "")
 			f.BoolVar(&idleOnly, "idle-only", false, "")
 			f.IntVar(&maxRunners, "max-runners", 1, "")
+			f.IntVar(&warmPool, "warm-pool", 0, "")
 			f.StringVar(&schedule, "schedule", "", "")
 		}
 		if err := read(); err != nil {
@@ -473,6 +481,8 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 				op.body["only_on_ac"] = onlyOnAC
 			case "max-runners":
 				op.body["max_runners"] = maxRunners
+			case "warm-pool":
+				op.body["warm_pool"] = warmPool
 			case "docker":
 				op.body["docker"] = docker
 			case "smart-fallback":
@@ -489,6 +499,9 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 				op.body["trusted_branches"] = trustedBranches
 			}
 		})
+		if _, set := op.body["max_runners"]; warmPool < 0 || warmPool > 4 || (set && warmPool > maxRunners) {
+			return op, errors.New("预热虚拟机数量须为 0 到并发上限之间的整数")
+		}
 		return op, nil
 	case "pair":
 		address, deviceName := f.String("url", "", ""), f.String("name", "", "")

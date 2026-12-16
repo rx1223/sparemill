@@ -39,6 +39,9 @@ type Status struct {
 	// Extra capacity is offered only when OfferState is waiting.
 	OfferState              string
 	ActiveVMs, RunningCount int
+	// WarmVMs includes image construction and idle machines.
+	WarmVMs, WarmReady int
+	WarmError          string
 	// Local display only. Do not keep a copy of the lease or JIT credentials.
 	AllocatedCPUs, AllocatedMemoryMiB int
 	RunnerStartedAt                   time.Time
@@ -84,6 +87,9 @@ func Run(ctx context.Context, cfg Config, c Client, report func(Status)) error {
 		return errors.New("Runner 配置无效")
 	}
 	initial := cfg.Resources()
+	if initial.WarmPool < 0 || initial.WarmPool > initial.Limit() {
+		return errors.New("预热虚拟机数量超出并发上限")
+	}
 	if initial.ReserveCPUs < 0 || initial.ReserveMemoryMiB < 0 {
 		return errors.New("Runner 预留量不能为负值")
 	}
@@ -132,6 +138,10 @@ func validateLease(lease *protocol.Lease, cpus, memory int) error {
 }
 
 func runLease(ctx context.Context, c Client, m multipass, arch string, lease *protocol.Lease, report func(Status), mayLaunch func(context.Context) bool) (leaseErr error) {
+	return runGuest(ctx, c, m, arch, lease, report, mayLaunch, nil)
+}
+
+func runGuest(ctx context.Context, c Client, m multipass, arch string, lease *protocol.Lease, report func(Status), mayLaunch func(context.Context) bool, guest *intent) (leaseErr error) {
 	ctx, timeout := context.WithTimeout(ctx, 6*time.Hour)
 	defer timeout()
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -158,26 +168,37 @@ func runLease(ctx context.Context, c Client, m multipass, arch string, lease *pr
 		cancel(nil)
 		<-done
 	}()
-	i, err := m.prepare(ctx, lease.ID)
-	if err != nil {
-		return err
-	}
 	if !mayLaunch(ctx) {
 		return nil
 	}
 	activity := Status{State: "working", Message: "正在创建全新的 Ubuntu 24.04 VM", AllocatedCPUs: lease.CPUs, AllocatedMemoryMiB: lease.MemoryMiB}
-	report(activity)
-	if err = m.launch(ctx, i, lease); err != nil {
-		return err
-	}
-	if err = m.verify(ctx, i); err != nil {
-		return err
-	}
-	reportProgress(ctx, c, lease.ID, protocol.VMCreated)
-	activity.Message = "正在安装并校验 GitHub Actions Runner"
-	report(activity)
-	if err = m.guest(ctx, i.Name, bootstrap+guestScripts, nil, "sudo", "-n", "bash", "-s", "--", lease.RunnerVersion, arch, lease.RunnerSHA256); err != nil {
-		return fmt.Errorf("VM 初始化失败，请检查 Ubuntu 软件源及 GitHub 下载连接: %w", err)
+	i := guest
+	if i != nil {
+		if !warmMatch(lease, arch) {
+			return errors.New("预热虚拟机规格不匹配")
+		}
+		if err := m.bindWarm(ctx, i, lease.ID); err != nil {
+			return err
+		}
+		reportProgress(ctx, c, lease.ID, protocol.VMCreated)
+	} else {
+		i, err = m.prepare(ctx, lease.ID)
+		if err != nil {
+			return err
+		}
+		report(activity)
+		if err = m.launch(ctx, i, lease); err != nil {
+			return err
+		}
+		if err = m.verify(ctx, i); err != nil {
+			return err
+		}
+		reportProgress(ctx, c, lease.ID, protocol.VMCreated)
+		activity.Message = "正在安装并校验 GitHub Actions Runner"
+		report(activity)
+		if err = m.guest(ctx, i.Name, bootstrap+guestScripts, nil, "sudo", "-n", "bash", "-s", "--", lease.RunnerVersion, arch, lease.RunnerSHA256); err != nil {
+			return fmt.Errorf("VM 初始化失败，请检查 Ubuntu 软件源及 GitHub 下载连接: %w", err)
+		}
 	}
 	if lease.Docker {
 		activity.Message = "正在临时 VM 中准备无根 Docker 和 Buildx"

@@ -123,7 +123,8 @@ func (m multipass) checkInventory(ctx context.Context, owned func(string) bool) 
 		return err
 	}
 	for _, instance := range instances {
-		if vmName.MatchString(instance.Name) && (owned == nil || !owned(instance.Name)) {
+		runningBase := imageName.MatchString(instance.Name) && !strings.EqualFold(instance.State, "stopped")
+		if (vmName.MatchString(instance.Name) || runningBase) && (owned == nil || !owned(instance.Name)) {
 			return fmt.Errorf("本机仍有余力虚拟机 %s。请在原 Runner 配置中完成回收", instance.Name)
 		}
 	}
@@ -134,6 +135,7 @@ func (m multipass) checkInventory(ctx context.Context, owned func(string) bool) 
 type intent struct {
 	Name            string
 	Marker          string
+	ParentMarker    string `json:",omitempty"`
 	Lease           string
 	Launching       bool
 	Purging         bool // Only set after successfully verifying the existing VM's marker.
@@ -207,7 +209,9 @@ func (m multipass) verify(ctx context.Context, i *intent) error {
 		var marker bytes.Buffer
 		err := m.guest(ctx, i.Name, "", &marker, "sudo", "-n", "cat", "/etc/local-ci-owner")
 		if err == nil {
-			if strings.TrimSpace(marker.String()) != i.Marker {
+			value := strings.TrimSpace(marker.String())
+			cloning := i.Launching && i.Lease == "" && vmMarker.MatchString(i.ParentMarker)
+			if value != i.Marker && !(cloning && value == i.ParentMarker) {
 				return fmt.Errorf("VM %s 的所有权标记不匹配，请检查 Multipass 实例", i.Name)
 			}
 			return nil
@@ -297,7 +301,8 @@ func (m multipass) cleanup(ctx context.Context) (string, error) {
 	if err := store.Load(m.journal(), &i); err != nil {
 		return "", err
 	}
-	if !vmName.MatchString(i.Name) || !vmMarker.MatchString(i.Marker) || i.Created.IsZero() {
+	base := filepath.Base(m.dir) == "warm-base" && i.Lease == "" && imageName.MatchString(i.Name)
+	if (!vmName.MatchString(i.Name) && !base) || !vmMarker.MatchString(i.Marker) || i.Created.IsZero() {
 		return "", errors.New("VM 回收记录无效，请检查 active-vm.json")
 	}
 	instances, err := m.instances(ctx)
@@ -345,7 +350,7 @@ func (m multipass) cleanup(ctx context.Context) (string, error) {
 		// journal during the launch window and retry before taking new work.
 		return "", fmt.Errorf("正在确认中断的 Multipass 启动请求 %s", i.Name)
 	}
-	if i.Purging {
+	if i.Purging && i.Lease != "" {
 		// Persist the receipt separately: a network outage after the purge must
 		// not lose the only evidence, nor should a restart recreate the VM.
 		if i.RunnerExecuting {

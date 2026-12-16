@@ -11,6 +11,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     #if SPAREMILL_RUNNER
     private let role = "runner"
     private let activityLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+    private let warmLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let allocationLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private var localActivity: LocalRunnerActivity?
     private var menuOpen = false
@@ -210,7 +211,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         actions.removeAll()
         menu.addItem(status)
         #if SPAREMILL_RUNNER
-        for line in [activityLine, allocationLine] {
+        for line in [activityLine, warmLine, allocationLine] {
             line.isEnabled = false
             line.isHidden = true
             menu.addItem(line)
@@ -326,6 +327,9 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusItem?.button?.title = running > 0 ? "SM R \(running)" : "SM R"
         }
         activityLine.isHidden = localActivity == nil
+        let pool = localActivity?.warmSummary(chinese: chinese)
+        warmLine.isHidden = pool == nil
+        if let pool { warmLine.title = (chinese ? "预热池  " : "Warm Pool  ") + pool }
         allocationLine.isHidden = localActivity?.allocation == nil
         if let allocation = localActivity?.allocation {
             allocationLine.title = (chinese ? "已分配给虚拟机  " : "Allocated to VM  ") + allocation

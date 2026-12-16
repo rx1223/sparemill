@@ -151,7 +151,7 @@ func (c *control) startMaintain() {
 			group.Add(1)
 			go func() { defer group.Done(); e.MaintainHosted(ctx, c.eligibleDevices) }()
 		}
-		e.Maintain(ctx)
+		e.Maintain(ctx, c.reg)
 		group.Wait()
 	}(c.engine, c.done)
 }
@@ -518,8 +518,8 @@ func (c *control) panel(w http.ResponseWriter, r *http.Request) {
 		hosted = c.engine.HostedStatus()
 	}
 	if c.engine == nil {
-		s.CPUs = 2
-		s.MemoryMiB = 3072
+		s.CPUs = protocol.DefaultCPUs
+		s.MemoryMiB = protocol.DefaultMemoryMiB
 	}
 	c.mu.RUnlock()
 	formRepo := s.Repository

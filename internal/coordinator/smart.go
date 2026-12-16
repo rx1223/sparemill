@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rx1223/sparemill/internal/deviceapi"
 	"github.com/rx1223/sparemill/internal/githubapp"
 )
 
@@ -202,19 +203,61 @@ func (c *Coordinator) CheckSmartFallback(ctx context.Context) error {
 	return nil
 }
 
-func (c *Coordinator) maintainSmart(ctx context.Context) {
-	ticker := time.NewTicker(5 * time.Second)
+func (c *Coordinator) maintainSmart(ctx context.Context, reg *deviceapi.Registry) {
+	// Keep ordinary checks at 5s. The intermediate tick is local-only unless
+	// a freshly handed-off VM has started its listener in the last few seconds.
+	ticker := time.NewTicker(2500 * time.Millisecond)
 	defer ticker.Stop()
 	var offset int
+	extra := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			extra = !extra
 			window, stop := context.WithTimeout(ctx, 10*time.Second)
-			offset = c.pollSmart(window, offset)
+			if !extra {
+				offset = c.pollSmart(window, offset)
+			} else if reg != nil {
+				c.pollRecentStarts(window, reg.Evidence)
+			}
 			stop()
 		}
+	}
+}
+
+// Stage evidence only changes when we ask GitHub, never whether we
+// advertise readiness. Use the same online, idle, label and live-job checks.
+// With 5s between extra ticks, each handoff qualifies at most twice.
+func (c *Coordinator) pollRecentStarts(ctx context.Context, evidence func(string) (deviceapi.LeaseEvidence, bool)) {
+	if !c.settings.SmartFallback {
+		return
+	}
+	now := c.clock()
+	c.mu.Lock()
+	pending := make(map[string]reservation)
+	for id, r := range c.state.Reservations {
+		if r.smartPending(now) && !c.state.SmartGrants[r.Pool].Closed {
+			pending[id] = r
+		}
+	}
+	c.mu.Unlock()
+	checked := 0
+	for id, r := range pending {
+		if ctx.Err() != nil || checked >= 4 {
+			return
+		}
+		e, ok := evidence(id)
+		if !ok || e.LeaseID != id || e.DeviceID != r.Device || e.RunnerID != r.RunnerID || !e.VMDeletedAt.IsZero() || !e.RunnerInterruptedAt.IsZero() || e.RunnerStartingAt.IsZero() {
+			continue
+		}
+		prep, age := e.RunnerStartingAt.Sub(e.ClaimedAt), now.Sub(e.RunnerStartingAt)
+		if prep < 0 || prep > 10*time.Second || age < time.Second || age >= 8*time.Second {
+			continue
+		}
+		checked++
+		c.probeSmart(ctx, id)
 	}
 }
 

@@ -59,7 +59,7 @@ func TestLocalActivitySurfaces(t *testing.T) {
 		}
 		for k := range fields {
 			switch k {
-			case "stage", "running_count", "max_runners", "elapsed_seconds", "started_at", "allocated_cpu", "allocated_memory_mib":
+			case "stage", "running_count", "max_runners", "warm_vms", "warm_ready", "elapsed_seconds", "started_at", "allocated_cpu", "allocated_memory_mib":
 			default:
 				t.Fatalf("unexpected activity data: %s", k)
 			}

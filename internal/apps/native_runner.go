@@ -3,7 +3,6 @@ package apps
 import (
 	"context"
 	"errors"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -16,12 +15,6 @@ func nativeText(lang, text string) string {
 		return localui.EnglishMessage(text)
 	}
 	return text
-}
-
-// Compare only durable resource preferences. A heartbeat or a VM transition
-// must not invalidate an employee's edit, and no device identity is needed.
-func runnerReserveRevision(cpu, memory, slots int, ac, idle bool, schedule string) string {
-	return fmt.Sprintf("%d/%d/%d/%t/%t/%s", cpu, memory, slots, ac, idle, schedule)
 }
 
 func (p *runnerPanel) DesktopSnapshot(lang string) (any, map[string]any) {
@@ -41,9 +34,9 @@ func (p *runnerPanel) DesktopSnapshot(lang string) (any, map[string]any) {
 		ReserveRevision string `json:"reserve_revision"`
 	}{
 		runnerSnapshot: s, CanStart: m.CanStart, CanPause: m.CanPause, CanSetTimer: m.CanSetTimer,
-		CanRecover:      s.Paired && s.phase == "" && s.State == "error",
+		CanRecover:      s.phase == "" && s.State == "error",
 		NextAction:      nativeText(lang, s.nextAction()),
-		ReserveRevision: runnerReserveRevision(s.ReserveCPU, s.ReserveMemoryMiB, s.MaxRunners, s.OnlyOnAC, s.IdleOnly, s.Schedule),
+		ReserveRevision: s.reserveRevision(),
 	}
 	return status, map[string]any{"diagnostics": s.diagnostics()}
 }
@@ -81,14 +74,8 @@ func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields 
 		r := (&http.Request{PostForm: form}).WithContext(ctx)
 		return nil, a.pair(r)
 	case "reserve":
-		if rev, ok := fields["revision"]; ok {
-			r := a.currentResources()
-			if rev != runnerReserveRevision(r.ReserveCPUs, r.ReserveMemoryMiB, r.Limit(), r.OnlyOnAC, r.IdleOnly, r.Window.String()) {
-				if lang == "en" {
-					return nil, errors.New("Settings changed elsewhere. Review the latest values and save again.")
-				}
-				return nil, errors.New("设置已在别处更改。请核对最新设置后再次保存。")
-			}
+		if rev, ok := fields["revision"]; ok && rev != a.savedReserveRevision() {
+			return nil, errors.New(nativeText(lang, errReserveChanged.Error()))
 		}
 		cpus, err := strconv.Atoi(fields["cpu"])
 		if err != nil {
@@ -109,6 +96,11 @@ func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields 
 		policy := admissionEdits{OnlyOnAC: ac, IdleOnly: idle}
 		if value, ok := fields["max_runners"]; ok {
 			if err := policy.setMaxRunners(value); err != nil {
+				return nil, err
+			}
+		}
+		if value, ok := fields["warm_pool"]; ok {
+			if err := policy.setWarmPool(value); err != nil {
 				return nil, err
 			}
 		}

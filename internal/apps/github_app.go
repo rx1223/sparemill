@@ -17,6 +17,7 @@ import (
 	"github.com/rx1223/sparemill/internal/appsecret"
 	"github.com/rx1223/sparemill/internal/coordinator"
 	"github.com/rx1223/sparemill/internal/githubapp"
+	"github.com/rx1223/sparemill/internal/protocol"
 	"github.com/rx1223/sparemill/internal/store"
 )
 
@@ -293,8 +294,8 @@ func (c *control) watchInstallationLocked(s *appSetup) {
 		next := c.settings
 		if next.Repository == "" {
 			next.Repository = s.Repository
-			next.CPUs = 2
-			next.MemoryMiB = 3072
+			next.CPUs = protocol.DefaultCPUs
+			next.MemoryMiB = protocol.DefaultMemoryMiB
 		}
 		next.GitHubApp = &installation
 		next.AuthMode = "app"

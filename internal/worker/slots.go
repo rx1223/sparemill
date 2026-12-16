@@ -27,15 +27,25 @@ func hasJournal(dir string) bool {
 	return !errors.Is(err, os.ErrNotExist)
 }
 
+// HasVMJournal includes interrupted prewarming, which has no team or token.
+func HasVMJournal(stateDir string) bool {
+	if hasImage(stateDir) {
+		return true
+	}
+	for n := range protocol.MaxSlots {
+		if hasJournal(slotDir(stateDir, n)) {
+			return true
+		}
+	}
+	return false
+}
+
 // Recover needs no runtime on a fresh installation or to resend a receipt.
 func Recover(ctx context.Context, stateDir string, c Client) error {
 	if stateDir == "" {
 		return errors.New("Runner 状态目录不能为空")
 	}
-	hasVM := false
-	for n := range protocol.MaxSlots {
-		hasVM = hasVM || hasJournal(slotDir(stateDir, n))
-	}
+	hasVM := HasVMJournal(stateDir)
 	if !hasVM && !HasPendingReceipt(stateDir) {
 		return nil
 	}
@@ -57,10 +67,13 @@ func Recover(ctx context.Context, stateDir string, c Client) error {
 // Caller holds the process-wide host lock.
 func recoverSlots(ctx context.Context, stateDir string, c Client, path string) error {
 	var failures error
+	if hasImage(stateDir) {
+		failures = recoverImage(ctx, stateDir, path)
+	}
 	for n := range protocol.MaxSlots {
 		m := multipass{path, slotDir(stateDir, n)}
 		// A paused device keeps unacknowledged receipts for the next connection.
-		cleanupErr, _ := reconcile(ctx, c, m)
+		cleanupErr, _ := reconcile(ctx, c, m, "")
 		failures = errors.Join(failures, cleanupErr)
 	}
 	return failures
@@ -68,12 +81,17 @@ func recoverSlots(ctx context.Context, stateDir string, c Client, path string) e
 
 // Never overwrite a previous intent or a pending purge receipt. Distinguish
 // an unreachable coordinator from a VM which could still be running.
-func reconcile(ctx context.Context, c Client, m multipass) (cleanupErr, reportErr error) {
+func reconcile(ctx context.Context, c Client, m multipass, reserved string) (cleanupErr, reportErr error) {
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
 	defer cancel()
 	id, err := m.cleanup(ctx)
 	if err != nil {
 		return err, nil
+	}
+	// A failed handoff can leave an unbound warm journal. Only finish
+	// the pending reservation after its guest is confirmed absent.
+	if id == "" {
+		id = reserved
 	}
 	return nil, errors.Join(sendReceipt(ctx, c, m.dir), finish(ctx, c, id))
 }
@@ -81,8 +99,11 @@ func reconcile(ctx context.Context, c Client, m multipass) (cleanupErr, reportEr
 type slotCheck func(context.Context, Resources, int) Status
 
 type vmSlot struct {
-	lease  string
-	status Status
+	warm         *warmSlot
+	prepared     *intent
+	pendingPurge bool
+	lease        string
+	status       Status
 }
 
 // Only the dispatch loop offers capacity and reserves slots. VM execution,
@@ -93,13 +114,24 @@ type slotSet struct {
 	client    Client
 	bin, arch string
 	check     slotCheck
+	capacity  func() (int, int, int, error)
 	report    func(Status)
 
-	mu    sync.Mutex
-	slots [protocol.MaxSlots]vmSlot
-	offer Status
-	wake  chan struct{}
-	tasks sync.WaitGroup
+	mu        sync.Mutex
+	slots     [protocol.MaxSlots]vmSlot
+	offer     Status
+	wake      chan struct{}
+	tasks     sync.WaitGroup
+	builders  sync.WaitGroup
+	warmError string
+	retryWarm time.Time
+}
+
+func (p *slotSet) readCapacity() (int, int, int, error) {
+	if p.capacity != nil {
+		return p.capacity()
+	}
+	return Capacity()
 }
 
 func (p *slotSet) usageLocked(exclude int) Status {
@@ -112,6 +144,13 @@ func (p *slotSet) usageLocked(exclude int) Status {
 		total.ActiveVMs++
 		total.AllocatedCPUs += a.AllocatedCPUs
 		total.AllocatedMemoryMiB += a.AllocatedMemoryMiB
+		if s.warm != nil {
+			total.WarmVMs++
+			if s.warm.ready {
+				total.WarmReady++
+			}
+			continue
+		}
 		if !a.RunnerStartedAt.IsZero() {
 			total.RunningCount++
 			if total.RunnerStartedAt.IsZero() || a.RunnerStartedAt.Before(total.RunnerStartedAt) {
@@ -127,9 +166,10 @@ func (p *slotSet) usageLocked(exclude int) Status {
 
 func (p *slotSet) publishLocked() {
 	s := p.usageLocked(-1)
-	if s.ActiveVMs == 0 {
-		s = p.offer
+	if s.ActiveVMs == s.WarmVMs {
+		s.State, s.Message = p.offer.State, p.offer.Message
 	}
+	s.WarmError = p.warmError
 	s.OfferState = p.offer.State
 	p.report(s)
 }
@@ -158,8 +198,14 @@ func (p *slotSet) owns(name string) bool {
 		if s.lease == "" {
 			continue
 		}
+		if s.warm != nil && !s.warm.ready && imageName.MatchString(name) {
+			image, err := (multipass{bin: p.bin, dir: imageDir(p.cfg.StateDir)}).imageRecord()
+			if err == nil && image.Name == name {
+				return true
+			}
+		}
 		var i intent
-		if store.Load(p.instance(n).journal(), &i) == nil && i.Name == name && i.Lease == s.lease && vmMarker.MatchString(i.Marker) {
+		if store.Load(p.instance(n).journal(), &i) == nil && i.Name == name && (i.Lease == s.lease || ((s.warm != nil || s.prepared != nil) && i.Lease == "")) && vmMarker.MatchString(i.Marker) {
 			return true
 		}
 	}
@@ -179,8 +225,8 @@ func (p *slotSet) stopping(ctx context.Context) bool {
 
 func (p *slotSet) claim(ctx context.Context, m multipass) (*protocol.Lease, error) {
 	resources := p.cfg.Resources()
-	used := p.occupancy(-1)
-	logical, total, available, err := Capacity()
+	used := p.occupancy(-1).ForClaim()
+	logical, total, available, err := p.readCapacity()
 	if err != nil {
 		return nil, err
 	}
@@ -217,7 +263,11 @@ func (p *slotSet) reserve(n int, lease *protocol.Lease) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.offer = Status{State: "connecting", Message: "正在按新设置检查接单条件"}
-	p.slots[n] = vmSlot{lease: lease.ID, status: Status{State: "working", Message: "正在创建全新的 Ubuntu 24.04 VM", AllocatedCPUs: lease.CPUs, AllocatedMemoryMiB: lease.MemoryMiB}}
+	var guest *intent
+	if w := p.slots[n].warm; w != nil && w.ready {
+		guest = w.guest
+	}
+	p.slots[n] = vmSlot{prepared: guest, lease: lease.ID, status: Status{State: "working", Message: "正在创建全新的 Ubuntu 24.04 VM", AllocatedCPUs: lease.CPUs, AllocatedMemoryMiB: lease.MemoryMiB}}
 	p.publishLocked()
 }
 
@@ -232,12 +282,15 @@ func (p *slotSet) execute(ctx context.Context, n int, lease *protocol.Lease) err
 	// employee policy immediately before journaling and launching a guest.
 	var block Status
 	m := p.instance(n)
-	err := runLease(ctx, p.client, m, p.arch, lease, update, func(ctx context.Context) bool {
+	p.mu.Lock()
+	guest := p.slots[n].prepared
+	p.mu.Unlock()
+	err := runGuest(ctx, p.client, m, p.arch, lease, update, func(ctx context.Context) bool {
 		resources := p.cfg.Resources()
 		used := p.occupancy(n)
 		block = p.check(ctx, resources, used.ActiveVMs)
 		if block.State == "" {
-			logical, total, available, err := Capacity()
+			logical, total, available, err := p.readCapacity()
 			cpu, mem := Remaining(logical, total, available, resources, used)
 			if err != nil || lease.CPUs > cpu || lease.MemoryMiB > mem {
 				block = Status{State: "waiting_for_capacity", Message: "当前可共享资源不足以启动这项任务，正在等待下一次接单。"}
@@ -247,18 +300,23 @@ func (p *slotSet) execute(ctx context.Context, n int, lease *protocol.Lease) err
 			block = Status{State: "connecting", Message: "正在按新设置检查接单条件"}
 		}
 		return block.State == "" && !p.stopping(ctx)
-	})
+	}, guest)
 	update(Status{State: "cleanup", Message: "正在回收临时 VM", AllocatedCPUs: lease.CPUs, AllocatedMemoryMiB: lease.MemoryMiB})
 	cleanCtx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
-	if _, cleanupErr := m.cleanup(cleanCtx); cleanupErr != nil {
+	_, cleanupErr := m.cleanup(cleanCtx)
+	if cleanupErr != nil {
 		err = errors.Join(err, cleanupErr)
 	} else {
 		err = errors.Join(err, sendReceipt(cleanCtx, p.client, m.dir), finish(cleanCtx, p.client, lease.ID))
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.slots[n] = vmSlot{}
+	if cleanupErr != nil {
+		p.slots[n].pendingPurge = true
+	} else {
+		p.slots[n] = vmSlot{}
+	}
 	p.offer = Status{State: "connecting", Message: "正在按新设置检查接单条件"}
 	if err != nil {
 		p.offer = Status{State: "error", Message: err.Error()}
@@ -276,15 +334,24 @@ func (p *slotSet) next(ctx context.Context) (int, error) {
 	var failures error
 	for n := range p.slots {
 		p.mu.Lock()
-		busy := p.slots[n].lease != ""
+		slot := p.slots[n]
 		p.mu.Unlock()
-		if busy {
+		if slot.lease != "" && !slot.pendingPurge {
 			continue
 		}
 		m := p.instance(n)
-		if hasJournal(m.dir) || pendingReceipt(m.dir) {
-			cleanupErr, reportErr := reconcile(ctx, p.client, m)
+		if slot.pendingPurge || hasJournal(m.dir) || pendingReceipt(m.dir) {
+			cleanupErr, reportErr := reconcile(ctx, p.client, m, slot.lease)
 			failures = errors.Join(failures, cleanupErr, reportErr)
+			if cleanupErr != nil {
+				continue
+			}
+			if slot.pendingPurge {
+				p.mu.Lock()
+				p.slots[n] = vmSlot{}
+				p.publishLocked()
+				p.mu.Unlock()
+			}
 		}
 		if first < 0 {
 			first = n
@@ -293,12 +360,24 @@ func (p *slotSet) next(ctx context.Context) (int, error) {
 	return first, failures
 }
 
+// Stop speculative work before waiting for long jobs. Keep the host lock
+// through both phases, including failed or interrupted VM cleanup.
+func (p *slotSet) drainSlots() error {
+	for n := range p.slots {
+		if w := p.warmAt(n); w != nil && w.result != nil {
+			w.cancel()
+		}
+	}
+	p.builders.Wait()
+	err := p.manageWarm(context.Background(), true)
+	p.tasks.Wait()
+	return err
+}
+
 func runSlots(ctx context.Context, cfg Config, c Client, path, arch string, report func(Status), check slotCheck) (runErr error) {
 	p := slotSet{cfg: cfg, client: c, bin: path, arch: arch, report: report, check: check, wake: make(chan struct{}, 1)}
 	defer func() {
-		// Hold the host lock until every teardown finishes. An unconfirmed
-		// purge must block replacing the pairing even on a graceful pause.
-		p.tasks.Wait()
+		runErr = errors.Join(runErr, p.drainSlots())
 		for n := range protocol.MaxSlots {
 			if hasJournal(slotDir(cfg.StateDir, n)) {
 				runErr = errors.New("上一台 VM 的回收记录仍存在")
@@ -310,30 +389,39 @@ func runSlots(ctx context.Context, cfg Config, c Client, path, arch string, repo
 		if p.stopping(ctx) {
 			return nil
 		}
-		n, err := p.next(ctx)
-		if err == nil && n >= 0 && p.occupancy(-1).ActiveVMs < cfg.Resources().Limit() {
-			m := p.instance(n)
-			if err = os.MkdirAll(m.dir, 0700); err == nil {
-				var lease *protocol.Lease
-				lease, err = p.claim(ctx, m)
-				if lease != nil {
+		err := p.manageWarm(ctx, false)
+		free := -1
+		if err == nil {
+			free, err = p.next(ctx)
+		}
+		if err == nil && (free >= 0 || p.readySlot() >= 0) && p.occupancy(-1).ForClaim().ActiveVMs < cfg.Resources().Limit() {
+			var lease *protocol.Lease
+			lease, err = p.claim(ctx, p.instance(0))
+			if lease != nil {
+				var n int
+				n, err = p.assign(ctx, free, lease)
+				if err == nil {
 					p.reserve(n, lease)
 					p.tasks.Add(1)
 					go func() {
 						defer p.tasks.Done()
 						if p.execute(ctx, n, lease) == nil {
-							select {
-							case p.wake <- struct{}{}:
-							default:
-							}
+							p.signal()
 						}
 					}()
 					continue
 				}
+				err = errors.Join(err, finish(context.Background(), p.client, lease.ID))
 			}
 		}
 		if err != nil {
 			p.availability(Status{State: "error", Message: err.Error()})
+		} else {
+			p.startWarm(ctx, free)
+		}
+		delay := 12 * time.Second
+		if err == nil && p.readySlot() >= 0 {
+			delay = 2 * time.Second
 		}
 		select {
 		case <-ctx.Done():
@@ -342,7 +430,7 @@ func runSlots(ctx context.Context, cfg Config, c Client, path, arch string, repo
 			return nil
 		case <-cfg.ResourcesChanged:
 		case <-p.wake:
-		case <-time.After(12 * time.Second):
+		case <-time.After(delay):
 		}
 	}
 }

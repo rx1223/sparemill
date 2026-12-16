@@ -11,6 +11,7 @@ import (
 	"github.com/rx1223/sparemill/internal/appsecret"
 	"github.com/rx1223/sparemill/internal/coordinator"
 	"github.com/rx1223/sparemill/internal/deviceapi"
+	"github.com/rx1223/sparemill/internal/protocol"
 )
 
 // cli is served exclusively on the owner-authenticated local management listener.
@@ -181,7 +182,7 @@ func (c *control) statusWithRevision() (map[string]any, string) {
 	c.mu.RLock()
 	// Capture the revision under the same read lock as the editable fields.
 	revision := nativeSettingsRevision(c.settings)
-	cpus, mem, active := 2, 3072, 0
+	cpus, mem, active := protocol.DefaultCPUs, protocol.DefaultMemoryMiB, 0
 	repo := c.settings.Repository
 	retry := c.settings.AutoRetryRunnerLoss
 	trusted := c.settings.TrustedBranches

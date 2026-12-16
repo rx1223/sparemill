@@ -88,6 +88,27 @@ enum RunnerModelChecks {
         precondition(
             status.count == "2 / 4" && status.allocation == "4 vCPU · 6 GiB"
                 && status.duration(at: Date(timeIntervalSince1970: 3601)) == "01:00:00")
-        print("Concurrent VM summary passed.")
+        precondition(status.warmSummary(chinese: true) == nil)
+        let warm = LocalRunnerActivity(["stage": "idle", "running_count": 0, "max_runners": 2,
+                                        "warm_vms": 2, "warm_ready": 1, "allocated_cpu": 4, "allocated_memory_mib": 6144])!
+        precondition(warm.count == "0 / 2" && warm.started == nil && warm.allocation == "4 vCPU · 6 GiB")
+        precondition(warm.warmSummary(chinese: false) == "1 ready · 1 preparing")
+        precondition(warm.warmSummary(chinese: true) == "1 台就绪 · 1 台准备中")
+        let pool = RunnerResourceEdits()
+        let initial = RunnerPolicy(["max_runners": 3])
+        pool.update(initial)
+        precondition(pool.draft.warmPool == 0 && !pool.hasChanges)
+        pool.draft.warmPool = 3
+        pool.draft.setSlots(2)
+        precondition(pool.draft.warmPool == 2 && pool.hasChanges)
+        pool.revert(initial)
+        pool.draft.warmPool = 3
+        pool.update(RunnerPolicy(["max_runners": 1]))
+        precondition(pool.conflict && pool.draft.warmPool == 3 && pool.draft.slots == 3)
+        pool.revert(initial)
+        pool.draft.setSlots(1)
+        pool.update(RunnerPolicy(["max_runners": 3, "warm_pool": 2]))
+        precondition(pool.conflict && pool.draft.slots == 1 && pool.draft.warmPool == 0)
+        print("Concurrent VM summary and Warm Pool settings passed.")
     }
 }

@@ -15,6 +15,7 @@ import (
 	"github.com/rx1223/sparemill/internal/coordinator"
 	"github.com/rx1223/sparemill/internal/githubapp"
 	"github.com/rx1223/sparemill/internal/localui"
+	"github.com/rx1223/sparemill/internal/protocol"
 	"github.com/rx1223/sparemill/internal/store"
 )
 
@@ -131,7 +132,7 @@ func (h *repositoryHub) addWithPool(ctx context.Context, id, mode, repo, repos, 
 				if ctx.Err() != nil {
 					return
 				}
-				s := coordinator.Settings{Repository: names[i], CPUs: 2, MemoryMiB: 3072, AuthMode: mode, GitHubToken: token}
+				s := coordinator.Settings{Repository: names[i], CPUs: protocol.DefaultCPUs, MemoryMiB: protocol.DefaultMemoryMiB, AuthMode: mode, GitHubToken: token}
 				if mode == "app" {
 					s.GitHubApp = source.App
 				}
@@ -200,7 +201,7 @@ func (h *repositoryHub) addWithPool(ctx context.Context, id, mode, repo, repos, 
 	if i := next.poolIndex(poolID); i >= 0 {
 		policy = next.Pools[i]
 	}
-	arch := recommendedArch(policy.eligible(h.reg.Snapshots(time.Now())), 2, 3072)
+	arch := recommendedArch(policy.eligible(h.reg.Snapshots(time.Now())), protocol.DefaultCPUs, protocol.DefaultMemoryMiB)
 	for i := range added {
 		if arch != "" {
 			added[i].Settings.DefaultArch = arch

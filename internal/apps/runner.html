@@ -12,8 +12,11 @@
     <div class="row" style="font-variant-numeric:tabular-nums">
       <p>本机运行中的 Runner <strong>{{.RunningCount}} / {{.MaxRunners}}</strong></p>
       {{if eq .Stage "running"}}<p>{{if gt .RunningCount 1}}最长运行时间{{else}}已运行{{end}} <strong role="timer" data-elapsed="{{.ElapsedSeconds}}">{{.ElapsedLabel}}</strong></p>{{end}}
+      {{if or .WarmVMs (and $.WarmPool (eq $.Phase "share"))}}<p>预热池 · <strong>{{.WarmReady}}</strong> 台就绪 · <strong>{{.Warming}}</strong> 台准备中</p>{{end}}
       {{if .AllocatedCPU}}<p>{{if gt .MaxRunners 1}}虚拟机分配总量{{else}}已分配给虚拟机{{end}} <strong>{{.AllocatedCPU}} vCPU · {{.AllocatedMemoryLabel}}</strong></p>{{end}}
     </div>
+    {{if eq .WarmError "image"}}<p role="status" class="notice">预热镜像准备失败。Runner 仍可按需启动任务。</p>{{end}}
+    {{if eq .WarmError "capacity"}}<p role="status" class="muted">预热池正在等待可用共享资源。</p>{{end}}
     {{end}}
     {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
   </div>
@@ -137,6 +140,7 @@
   {{if .CapacityKnown}}
   <p>这台电脑共有 {{.CPUs}} 个逻辑 CPU 和约 {{printf "%.1f" .TotalGiB}} GiB 内存。按当前设置及可用内存，可提供 {{.OfferCPUs}} 个 vCPU 和约 {{printf "%.1f" .OfferGiB}} GiB 内存。</p>
   <form method="post" action="/settings">
+    <input type="hidden" name="revision" value="{{.ReserveRevision}}">
     <div class="row">
       <label>保留 CPU 数<input name="cpus" type="number" min="0" max="{{.CPUs}}" value="{{.ReserveCPUs}}" required></label>
       <label>保留内存（GiB）<input name="memoryGiB" type="number" min="0" max="{{.TotalGiB}}" value="{{.ReserveGiB}}" step="any" required></label>
@@ -146,6 +150,8 @@
     <input type="hidden" name="onlyOnAC" value="off">
     <p class="muted">开始新任务前会检查 VM 存储卷是否有足够空间。切换电源时，已运行的任务会继续完成。</p>
     <label>本机所有团队共用的并发虚拟机上限（1–4）<input type="number" name="max_runners" min="1" max="4" value="{{.MaxRunners}}" required></label>
+    <label>预热池大小（0 表示关闭）<input type="number" name="warm_pool" min="0" max="{{.MaxRunners}}" value="{{.WarmPool}}" required></label>
+    <p class="muted">预热适用于 2 vCPU、3 GiB 且不需要 Docker 的任务。每台一次性虚拟机从预热开始就占用 1 个并发名额，CPU、内存和额外 512 MiB 开销均计入共享上限。</p>
     <label><input type="checkbox" name="idleOnly" {{if .IdleOnly}}checked{{end}}> 仅在电脑连续空闲 15 分钟后接新任务</label>
     <input type="hidden" name="idleOnly" value="off">
     <p class="muted">{{if .MacOS}}空闲时长按最近一次键盘或鼠标等输入活动计算。{{else}}空闲时长从本机图形桌面向系统报告空闲时开始计算。{{end}}</p>

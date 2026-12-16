@@ -618,7 +618,10 @@ struct RunnerCapacitySection: View {
         } else if limit == "disk" {
             diskExplanation(info, needed: needed, extra: extra, active: active)
         } else if extra == 0 {
-            if limit == "parallel" {
+            if let local = LocalRunnerActivity(model.status["local_activity"]), local.warmVMs > 0 {
+                Text(t("Warm Pool uses part of your capacity. A matching job can use a ready VM without another slot.",
+                       "预热池已占用部分共享额度。匹配的任务可直接使用就绪的虚拟机，无需额外并发名额。"))
+            } else if limit == "parallel" {
                 Text(t("At the parallel VM limit. Another VM can start after cleanup.",
                        "已达到并发上限，回收完成后才能再开虚拟机。"))
             } else if limit == "cpu" || limit == "memory" {

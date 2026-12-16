@@ -72,6 +72,7 @@ type runnerSnapshot struct {
 	ReserveCPU         int                    `json:"reserve_cpu"`
 	ReserveMemoryMiB   int                    `json:"reserve_memory_mib"`
 	MaxRunners         int                    `json:"max_runners"`
+	WarmPool           int                    `json:"warm_pool"`
 	OnlyOnAC           bool                   `json:"only_on_ac"`
 	IdleOnly           bool                   `json:"idle_only"`
 	Schedule           string                 `json:"schedule"`
@@ -142,7 +143,7 @@ func (a *runnerApp) snapshot() runnerSnapshot {
 		connectionIssue = connections[0].ConnectionIssue
 	}
 	if phase == "share" && len(a.activeLeases) == 0 && !p.enabled() && p.Token != "" {
-		status = worker.Status{State: "waiting_for_connection", Message: "所有团队均已暂停，请在团队连接中恢复共享"}
+		status.State, status.Message = "waiting_for_connection", "所有团队均已暂停，请在团队连接中恢复共享"
 	}
 	a.mu.Unlock()
 
@@ -167,7 +168,7 @@ func (a *runnerApp) snapshot() runnerSnapshot {
 		capacity = &v
 	}
 	return runnerSnapshot{
-		VMCapacity: capacity, Connections: connections, LocalActivity: p.localActivity(phase, status, time.Now()), MaxRunners: p.Resources.Limit(),
+		VMCapacity: capacity, Connections: connections, LocalActivity: p.localActivity(phase, status, time.Now()), MaxRunners: p.Resources.Limit(), WarmPool: p.WarmPool,
 		ResumeAt: p.ResumeAt,
 		phase:    phase, State: state, Activity: runnerActivity(state, status.State), Message: status.Message, MultipassState: multipassState,
 		Paired: p.Token != "", Name: p.Name, CoordinatorURL: p.CoordinatorURL,

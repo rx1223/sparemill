@@ -96,7 +96,7 @@ func (s runnerSnapshot) nextAction() string {
 	case "unexpected_response":
 		return "Coordinator 未能接收最近的设备报告。请让管理员检查设备 API 地址和服务状态。"
 	}
-	if (s.State == "paused" || s.State == "accepting") && s.CapacityKnown && (s.ShareableCPU < 1 || s.ShareableMemoryMiB < 512) {
+	if (s.State == "paused" || s.State == "accepting") && s.LocalActivity.WarmVMs == 0 && s.CapacityKnown && (s.ShareableCPU < 1 || s.ShareableMemoryMiB < 512) {
 		return "当前可共享资源不足。等本机释放内存，或调整「资源设置」中的预留量。"
 	}
 	return ""

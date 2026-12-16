@@ -24,7 +24,7 @@ func EstimateCapacity(ctx context.Context, logical, total, available int, cfg Re
 }
 
 func estimateCapacity(logical, total, available int, cfg Resources, used Status, free uint64, known bool) VMCapacity {
-	v := VMCapacity{Active: used.ActiveVMs, ExampleCPU: 2, ExampleMemoryMiB: 3072, DiskKnown: known,
+	v := VMCapacity{Active: used.ActiveVMs, ExampleCPU: WarmCPUs, ExampleMemoryMiB: WarmMemoryMiB, DiskKnown: known,
 		DiskFreeMiB: free >> 20, DiskRequiredGiB: requiredDiskGiB(used.ActiveVMs),
 		DiskPerVMGiB: guestDiskGiB, HostReserveGiB: admissionDiskGiB - guestDiskGiB, OfferState: used.OfferState}
 	if used.State != "working" && used.State != "cleanup" {

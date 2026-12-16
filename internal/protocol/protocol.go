@@ -12,7 +12,12 @@ type Lease struct {
 	RunnerSHA256  string `json:"runner_sha256"`
 }
 
-const MaxSlots = 4
+// Keep the default Coordinator lease and the Runner's prewarmed guest aligned.
+const (
+	MaxSlots         = 4
+	DefaultCPUs      = 2
+	DefaultMemoryMiB = 3072
+)
 
 type Offer struct {
 	MaxRunners int    `json:"max_runners,omitempty"`

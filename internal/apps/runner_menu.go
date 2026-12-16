@@ -25,6 +25,8 @@ func (p *runnerPanel) MenuState() localui.MenuState {
 		label = "正在退出"
 	case a.prefs.Token == "":
 		label = "等待配对"
+	case a.phase == "drain" && activity.Stage == "cleaning":
+		label = "正在回收虚拟机"
 	case a.phase == "drain":
 		label = "当前任务收尾后暂停"
 	case a.phase == "recover":
@@ -54,7 +56,7 @@ func (p *runnerPanel) MenuState() localui.MenuState {
 		label += " · " + at + " 恢复"
 	}
 	return localui.MenuState{
-		Role: "runner", ActiveWork: max(len(a.activeLeases), a.status.ActiveVMs), OfferState: a.status.OfferState, LocalActivity: &activity, Detail: fmt.Sprintf("本机预留 %d 个 CPU 和 %d MiB 内存", a.prefs.ReserveCPUs, a.prefs.ReserveMemoryMiB),
+		Role: "runner", ActiveWork: max(len(a.activeLeases), a.status.ActiveVMs-a.status.WarmVMs), OfferState: a.status.OfferState, LocalActivity: &activity, Detail: fmt.Sprintf("本机预留 %d 个 CPU 和 %d MiB 内存", a.prefs.ReserveCPUs, a.prefs.ReserveMemoryMiB),
 		Label: label, CanPause: (a.phase == "share" || a.prefs.ResumeAt != nil || a.resumeOnUpdate) && !a.closed && !a.updateReady,
 		CanSetTimer: a.phase == "share" && !a.closed && !a.updateReady,
 		CanStart:    canStartWith(a.connectionViews()) && a.phase == "" && !a.recoveryFailed && !a.closed && !a.updating,

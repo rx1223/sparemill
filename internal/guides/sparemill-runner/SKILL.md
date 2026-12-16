@@ -29,6 +29,7 @@ description: 帮员工管理本机的余力团队连接、设置自己保留的 
 ## 调整并发和查看负载
 
 - 默认同时运行 1 台 VM。员工要求同时运行 2 台时，沿用现有预留量，在 `reserve` 中加 `--max-runners 2`。所有团队共用 1 至 4 台的上限。调低上限会让已有任务继续完成，省略参数则保留原设置。实际并发还取决于 CPU、内存与磁盘余量。
+- 预热池默认关闭。用户要求时保留已有预留值，在 `reserve` 加上 `--warm-pool 1`，设为 0 关闭，不能超过 `max_runners`。从开始预热起，每台占 1 个名额、2 vCPU、3 GiB 内存和 512 MiB 开销。用 `local_activity.warm_ready` 和 `local_activity.warm_vms` 单独报告已就绪和预热总数，不计入任务数。
 - 执行 `status --json` 核对 `max_runners`。用 `local_activity.running_count` 报告运行中的 Runner 总数，用 `local_activity.elapsed_seconds` 报告其中运行最久的时长。计数为零时仍可能有 VM 在准备或回收。按整机报告剩余容量。
 - Mac 返回 `vm_capacity` 时，说明 `additional` 是按 `example_cpu` 和 `example_memory_mib` 估算的本机容量，实际接单数可能不同。磁盘不足时，仅当 `disk_known` 为真才比较 `disk_free_mib` 与下一台 VM 所需的 `disk_required_gib`，注意换算单位。请勿删除文件。
 - Docker 构建使用临时 VM 内的无根 Docker，宿主机无需安装 Docker。GitHub 缓存示例、可选的付费兜底和耗时估算由管理端提供。不要从本机活动推断任务详情或云端费用。

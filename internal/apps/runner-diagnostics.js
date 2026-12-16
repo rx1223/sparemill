@@ -20,6 +20,16 @@ document.getElementById('copy-diagnostics').addEventListener('click', async () =
   }
 });
 
+const parallelVMs = document.querySelector('input[name="max_runners"]');
+const warmPool = document.querySelector('input[name="warm_pool"]');
+if (parallelVMs && warmPool) {
+  parallelVMs.addEventListener('input', () => {
+    if (!parallelVMs.validity.valid) return;
+    warmPool.max = parallelVMs.value;
+    if (warmPool.valueAsNumber > parallelVMs.valueAsNumber) warmPool.value = parallelVMs.value;
+  });
+}
+
 const scheduleDays = document.getElementById('schedule-days');
 if (scheduleDays) {
   const hours = document.getElementById('schedule-hours');

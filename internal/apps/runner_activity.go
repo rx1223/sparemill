@@ -17,6 +17,21 @@ func (p runnerPrefs) localActivity(phase string, status worker.Status, now time.
 // resource totals also account for guests in setup and cleanup.
 func localRunnerActivity(phase string, status worker.Status, now time.Time) localui.RunnerActivity {
 	v := localui.RunnerActivity{Stage: "idle", MaxRunners: 1}
+	if phase == "share" || phase == "drain" {
+		v.WarmVMs, v.WarmReady = status.WarmVMs, status.WarmReady
+		if status.WarmVMs > 0 {
+			v.AllocatedCPU, v.AllocatedMemoryMiB = status.AllocatedCPUs, status.AllocatedMemoryMiB
+		}
+		// Expose only stable reason codes, never host or VM diagnostics.
+		switch status.WarmError {
+		case "image", "capacity":
+			v.WarmError = status.WarmError
+		}
+	}
+	if phase == "drain" && status.WarmVMs > 0 && status.WarmVMs == status.ActiveVMs {
+		v.Stage = "cleaning"
+		return v
+	}
 	if phase == "recover" || (phase == "share" || phase == "drain") && status.State == "cleanup" {
 		v.Stage = "cleaning"
 		return v

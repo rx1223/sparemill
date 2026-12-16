@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/rx1223/sparemill/internal/deviceapi"
 	"github.com/rx1223/sparemill/internal/githubapp"
 	"github.com/rx1223/sparemill/internal/protocol"
 	"github.com/rx1223/sparemill/internal/store"
@@ -46,14 +47,10 @@ const (
 	leasePrivacyGrace = 10 * time.Minute // measured from GitHub's last successful repository check
 	idleStartupGrace  = 15 * time.Minute
 	scanInterval      = 45 * time.Second
-	runnerVersion     = "2.338.2"
+	runnerVersion     = protocol.RunnerVersion
 )
 
-// https://github.com/actions/runner/releases/tag/v2.338.2
-var runnerHashes = map[string]string{
-	"arm64": "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945",
-	"x64":   "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
-}
+var runnerHashes = map[string]string{"arm64": protocol.RunnerSHA256("arm64"), "x64": protocol.RunnerSHA256("x64")}
 
 var ErrLeaseInvalid = errors.New("lease is no longer active for this device")
 var repoPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_.-]+$`)
@@ -571,10 +568,10 @@ func (c *Coordinator) expireIdle(ctx context.Context) error {
 }
 
 // Maintain removes abandoned GitHub registrations even when no device is polling.
-func (c *Coordinator) Maintain(ctx context.Context) {
+func (c *Coordinator) Maintain(ctx context.Context, reg *deviceapi.Registry) {
 	if c.settings.SmartFallback {
 		done := make(chan struct{})
-		go func() { defer close(done); c.maintainSmart(ctx) }()
+		go func() { defer close(done); c.maintainSmart(ctx, reg) }()
 		defer func() { <-done }()
 	}
 	defer func() {

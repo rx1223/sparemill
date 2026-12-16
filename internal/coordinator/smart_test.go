@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rx1223/sparemill/internal/deviceapi"
 	"github.com/rx1223/sparemill/internal/githubapp"
 	"github.com/rx1223/sparemill/internal/protocol"
 )
@@ -478,5 +479,47 @@ func TestSmartRerunSameActorRechecksOncePerPhase(t *testing.T) {
 	s.run.TriggeringActor = s.run.Actor
 	if s.claim("host", "arm64") == nil || s.permissionReads != 2 {
 		t.Fatal("expected exactly one permission lookup during scan and one at claim")
+	}
+}
+
+func TestSmartFastProbeNeedsFreshMatchingEvidenceAndGitHub(t *testing.T) {
+	s := setupSmart(t)
+	l := s.claim("host", "arm64")
+	if l == nil {
+		t.Fatal("missing lease")
+	}
+	s.online = true
+	e := deviceapi.LeaseEvidence{LeaseID: l.ID, RunnerID: l.RunnerID, DeviceID: "host", ClaimedAt: s.now.Add(-4 * time.Second), RunnerStartingAt: s.now.Add(-3 * time.Second)}
+	probe := func(ev deviceapi.LeaseEvidence) {
+		s.c.pollRecentStarts(context.Background(), func(id string) (deviceapi.LeaseEvidence, bool) { return ev, id == l.ID })
+	}
+	for _, mutate := range []func(*deviceapi.LeaseEvidence){
+		func(v *deviceapi.LeaseEvidence) { v.RunnerID++ },
+		func(v *deviceapi.LeaseEvidence) { v.DeviceID = "other" },
+		func(v *deviceapi.LeaseEvidence) { v.ClaimedAt = s.now.Add(-time.Minute) },
+		func(v *deviceapi.LeaseEvidence) { v.VMDeletedAt = s.now },
+		func(v *deviceapi.LeaseEvidence) { v.RunnerStartingAt = s.now },
+		func(v *deviceapi.LeaseEvidence) {
+			v.RunnerStartingAt = s.now.Add(-9 * time.Second)
+			v.ClaimedAt = v.RunnerStartingAt
+		},
+	} {
+		invalid := e
+		mutate(&invalid)
+		probe(invalid)
+	}
+	if len(s.signals) != 0 {
+		t.Fatal("unrelated traffic accelerated", s.signals)
+	}
+	s.online = false
+	probe(e)
+	if !slices.Equal(s.signals, []string{"preparing"}) {
+		t.Fatal("local evidence alone published readiness")
+	}
+	s.online = true
+	probe(e)
+	s.c.pollSmart(context.Background(), 0)
+	if !slices.Equal(s.signals, []string{"preparing", s.labels[0]}) {
+		t.Fatal("duplicate or missing signal", s.signals)
 	}
 }

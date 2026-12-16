@@ -5,9 +5,11 @@ package worker
 const prepareGuest = `set -eu
 export DEBIAN_FRONTEND=noninteractive
 apt-get -o Acquire::Retries=3 -q update
-apt-get -o Acquire::Retries=3 -qy install ca-certificates curl git unzip iptables procps
+apt-get -o Acquire::Retries=3 -qy install ca-certificates curl git unzip iptables procps xz-utils
 useradd --create-home --shell /bin/bash ci
-ci_uid=$(id -u ci)
+` + guestNetwork
+
+const guestNetwork = `ci_uid=$(id -u ci)
 iptables -N LOCALCI_OUT
 iptables -I OUTPUT -m owner --uid-owner "$ci_uid" -j LOCALCI_OUT
 for range in 0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 169.254.0.0/16 172.16.0.0/12 192.168.0.0/16 198.18.0.0/15 224.0.0.0/4; do

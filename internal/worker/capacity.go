@@ -100,6 +100,7 @@ func darwinAvailable(stats string) (int, error) {
 type Resources struct {
 	ReserveCPUs      int
 	ReserveMemoryMiB int
+	WarmPool         int // Target idle VMs, zero is opt-out.
 	MaxRunners       int // Zero in profiles saved before concurrent VMs.
 	OnlyOnAC         bool
 	IdleOnly         bool

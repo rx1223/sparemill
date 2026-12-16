@@ -110,13 +110,16 @@ func newRunner(ctx context.Context, dir string, host runnerHost) (http.Handler, 
 	if prefs.MaxRunners < 0 || prefs.MaxRunners > protocol.MaxSlots {
 		return nil, nil, errMaxRunners
 	}
+	if prefs.WarmPool < 0 || prefs.WarmPool > prefs.Resources.Limit() {
+		return nil, nil, errWarmPool
+	}
 	ctx, cancel := context.WithCancel(ctx)
 	a := &runnerApp{ctx: ctx, dir: dir, host: host, prefs: prefs, stateChanged: make(chan struct{}, 1), pauseChanged: make(chan struct{}, 1)}
 	a.multipassState = "missing"
 	if worker.MultipassInstalled() {
 		a.multipassState = "unchecked"
 	}
-	if prefs.Token != "" {
+	if prefs.Token != "" || worker.HasVMJournal(dir) {
 		a.beginRecovery()
 	}
 	a.wg.Add(2)
@@ -215,7 +218,8 @@ func (a *runnerApp) saveLocked(p runnerPrefs) error {
 		default:
 		}
 		if a.status.State == "waiting" || a.status.State == "waiting_for_capacity" || protocol.AdmissionBlocked(a.status.State) {
-			a.status = worker.Status{State: "connecting", Message: "正在按新设置检查接单条件"}
+			// Occupancy remains charged until the worker confirms VM cleanup.
+			a.status.State, a.status.Message = "connecting", "正在按新设置检查接单条件"
 		}
 	}
 	for id := range a.presence {
@@ -363,7 +367,29 @@ func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, ad
 	return a.recordPair("paired", "")
 }
 
+// Compare only durable resource preferences. A heartbeat or a VM transition
+// must not invalidate an employee's edit, and no device identity is needed.
+func runnerReserveRevision(cpu, memory, slots, warm int, ac, idle bool, schedule string) string {
+	return fmt.Sprintf("%d/%d/%d/%d/%t/%t/%s", cpu, memory, slots, warm, ac, idle, schedule)
+}
+
+func (s runnerSnapshot) reserveRevision() string {
+	return runnerReserveRevision(s.ReserveCPU, s.ReserveMemoryMiB, s.MaxRunners, s.WarmPool, s.OnlyOnAC, s.IdleOnly, s.Schedule)
+}
+
+func (a *runnerApp) savedReserveRevision() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	// An unpaired or temporarily paused worker may have prewarming disabled
+	// at runtime while the saved user preference is still enabled.
+	r := a.prefs.Resources
+	return runnerReserveRevision(r.ReserveCPUs, r.ReserveMemoryMiB, r.Limit(), r.WarmPool, r.OnlyOnAC, r.IdleOnly, r.Window.String())
+}
+
 func (a *runnerApp) settings(r *http.Request) error {
+	if r.PostForm.Has("revision") && r.PostForm.Get("revision") != a.savedReserveRevision() {
+		return errReserveChanged
+	}
 	cores, err := strconv.Atoi(r.PostForm.Get("cpus"))
 	if err != nil {
 		return errors.New("请填写整数 CPU 数量")
@@ -375,6 +401,11 @@ func (a *runnerApp) settings(r *http.Request) error {
 	var policy admissionEdits
 	if r.PostForm.Has("max_runners") {
 		if err := policy.setMaxRunners(r.PostForm.Get("max_runners")); err != nil {
+			return err
+		}
+	}
+	if r.PostForm.Has("warm_pool") {
+		if err := policy.setWarmPool(r.PostForm.Get("warm_pool")); err != nil {
 			return err
 		}
 	}
@@ -398,12 +429,25 @@ func (a *runnerApp) settings(r *http.Request) error {
 
 type admissionEdits struct {
 	MaxRunners *int    `json:"max_runners"`
+	WarmPool   *int    `json:"warm_pool"`
 	OnlyOnAC   *bool   `json:"only_on_ac"`
 	IdleOnly   *bool   `json:"idle_only"`
 	Schedule   *string `json:"schedule"`
 }
 
 var errMaxRunners = errors.New("并发任务数须为 1 到 4 之间的整数")
+
+var errReserveChanged = errors.New("设置已在别处更改。请核对最新设置后再次保存。")
+var errWarmPool = errors.New("预热虚拟机数量须为 0 到并发上限之间的整数")
+
+func (p *admissionEdits) setWarmPool(raw string) error {
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return errWarmPool
+	}
+	p.WarmPool = &n
+	return nil
+}
 
 func (p *admissionEdits) setMaxRunners(raw string) error {
 	n, err := strconv.Atoi(raw)
@@ -417,7 +461,11 @@ func (p *admissionEdits) setMaxRunners(raw string) error {
 func (a *runnerApp) currentResources() worker.Resources {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.prefs.Resources
+	r := a.prefs.Resources
+	if a.updating || a.closed || !a.prefs.enabled() {
+		r.WarmPool = 0
+	}
+	return r
 }
 
 // Settings mutations (including the timed pause scheduler) share the actions lock.
@@ -445,6 +493,13 @@ func (a *runnerApp) reserve(cores int, memoryMiB float64, policy admissionEdits)
 			return errMaxRunners
 		}
 		p.MaxRunners = *policy.MaxRunners
+		p.WarmPool = min(p.WarmPool, p.MaxRunners)
+	}
+	if policy.WarmPool != nil {
+		if *policy.WarmPool < 0 || *policy.WarmPool > p.Resources.Limit() {
+			return errWarmPool
+		}
+		p.WarmPool = *policy.WarmPool
 	}
 	if policy.OnlyOnAC != nil {
 		p.OnlyOnAC = *policy.OnlyOnAC
@@ -563,8 +618,13 @@ func (a *runnerApp) retryRecovery(*http.Request) error {
 	if err != nil {
 		return err
 	}
-	if p.Token == "" {
-		return errors.New("请先与协调端配对")
+	if p.Token == "" && !worker.HasVMJournal(a.dir) {
+		a.mu.Lock()
+		failed := a.recoveryFailed
+		a.mu.Unlock()
+		if !failed {
+			return errors.New("请先与协调端配对")
+		}
 	}
 	a.beginRecovery()
 	return nil
@@ -603,7 +663,8 @@ func (a *runnerApp) beginRecovery() {
 
 type runnerView struct {
 	LocalActivity                                                   localui.RunnerActivity
-	MaxRunners                                                      int
+	MaxRunners, WarmPool                                            int
+	ReserveRevision                                                 string
 	Connections                                                     []runnerConnectionView
 	IdleOnly                                                        bool
 	Window                                                          worker.TimeWindow
@@ -625,7 +686,7 @@ func (a *runnerApp) render(w http.ResponseWriter, code int, message, saved strin
 	if window.Start == "" {
 		window.Start, window.End = "18:00", "08:00"
 	}
-	v := runnerView{LocalActivity: s.LocalActivity, MaxRunners: s.MaxRunners, Connections: s.Connections, IdleOnly: s.IdleOnly, Window: window,
+	v := runnerView{LocalActivity: s.LocalActivity, MaxRunners: s.MaxRunners, WarmPool: s.WarmPool, ReserveRevision: s.reserveRevision(), Connections: s.Connections, IdleOnly: s.IdleOnly, Window: window,
 		MultipassState: s.MultipassState, MacOS: runtime.GOOS == "darwin",
 		ResumeLabel: resumeLabel(s.ResumeAt),
 		Name:        s.Name, URL: s.CoordinatorURL, Error: message, Message: s.Message,
@@ -663,6 +724,9 @@ func (a *runnerApp) render(w http.ResponseWriter, code int, message, saved strin
 		v.State = "正在回收虚拟机"
 	case "draining":
 		v.State = "正在暂停 · 等待已领取的任务结束"
+		if s.LocalActivity.Stage == "cleaning" {
+			v.State = "正在回收虚拟机"
+		}
 	case "recovering":
 		v.State = "正在检查上次任务"
 	case "error":
@@ -725,7 +789,7 @@ func (a *runnerApp) updatePresence() {
 		// Only advertise a spare slot after worker admission checks passed.
 		h.State = "busy"
 		offerState = status.OfferState
-		if offerState == "waiting" && status.ActiveVMs < h.MaxRunners {
+		if offerState == "waiting" && status.ForClaim().ActiveVMs < h.MaxRunners {
 			h.State = "available"
 		} else if protocol.AdmissionBlocked(offerState) {
 			h.State = offerState
@@ -739,7 +803,7 @@ func (a *runnerApp) updatePresence() {
 	if h.State == "available" && (offerState == "waiting" || offerState == "waiting_for_capacity") {
 		logical, total, available, err := worker.Capacity()
 		if err == nil {
-			h.CPUs, h.MemoryMiB = worker.Remaining(logical, total, available, p.Resources, status)
+			h.CPUs, h.MemoryMiB = worker.Remaining(logical, total, available, p.Resources, status.ForClaim())
 			h.CapacityKnown = true
 		}
 		if status.ActiveVMs > 0 && (!h.CapacityKnown || h.CPUs < 1 || h.MemoryMiB < 512) {
@@ -780,7 +844,7 @@ func (a *runnerApp) teamHeartbeat(team runnerTeam, h protocol.Heartbeat, resourc
 	case a.updating || current.Paused || current.Draining:
 		h.State = "paused"
 	case h.State == "available" && (a.phase != "share" || a.prefs.Resources != resources || a.status != status ||
-		len(a.activeLeases) != status.ActiveVMs || len(a.activeLeases) >= resources.Limit()):
+		len(a.activeLeases) != status.ActiveVMs-status.WarmVMs || len(a.activeLeases) >= resources.Limit()):
 		// A lease, pause, or edit raced the OS probes. Notify conservatively;
 		// the next stateChanged pass recomputes the offer.
 		h.State = "busy"

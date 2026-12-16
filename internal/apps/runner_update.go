@@ -20,17 +20,15 @@ func (p *runnerPanel) UpdateDrain(enable bool) (active int, ready bool) {
 		a.updating = enable
 		a.updateReady = false
 		a.changed()
-		if !enable {
-			select {
-			case a.resourcesChanged <- struct{}{}:
-			default:
-			}
+		select {
+		case a.resourcesChanged <- struct{}{}:
+		default:
 		}
 	}
-	active = max(len(a.activeLeases), a.status.ActiveVMs, a.status.RunningCount)
+	active = max(len(a.activeLeases), a.status.ActiveVMs-a.status.WarmVMs, a.status.RunningCount)
 	// A worker may be finishing its last cleanup even after the lease count
 	// reaches zero. Keep waiting without inventing another running job.
-	busy := a.status.State == "working" || a.status.State == "cleanup"
+	busy := a.status.WarmVMs > 0 || a.status.State == "working" || a.status.State == "cleanup"
 	ready = enable && stable && !busy && !a.closed && !a.claiming && active == 0 && !a.recoveryFailed &&
 		(a.phase == "" || a.phase == "share" && a.prefs.ResumeAt == nil)
 	if ready {

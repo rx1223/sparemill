@@ -89,6 +89,15 @@ Confirm **Installed version** in **Software Updates**. Update Multipass separate
 
 **On Mac**, choose **Paste invitation** in **Team Connections**. If your team is offline after you reconnect to the VPN, click **Check connections**. To adjust what you keep for yourself, open **Resources & Schedule** and select **Save changes**. You can switch pages without losing the draft. For a short break, choose **Pause for 15 minutes** from the menu bar.
 
+### Keep a VM ready for the next job
+
+In Runner, open **Resources & Schedule → Warm Pool**. It is off by default. Start with **1** on a computer that frequently runs CI. Set it to **0** to stop prewarming. No workflow change is needed.
+
+- A VM starts counting toward your shared limits as soon as preparation begins. Each one uses **one parallel slot, 2 vCPUs and 3 GiB of memory**, plus 512 MiB of virtualization overhead. Two need 4 vCPUs and 7 GiB in total. Runner respects your schedule, power and idle settings. Pausing retires idle VMs while running jobs finish.
+- The first build downloads and verifies the GitHub Actions runner, Node.js 22.23.4 and pnpm 10.16.1. Allow 20 GiB of disk for the stopped Ubuntu 24.04 template, 20 GiB per guest and 5 GiB for the host. The template contains no repository checkout or GitHub credentials. Runner refreshes it on the next use after seven days or when the image recipe changes.
+- A matching job takes over a ready VM in the same slot. Runner verifies the guest before sending one-time credentials and deletes its disk after the job. Unused guests expire after four hours. Jobs requesting another size, Docker or a different runner build use a fresh cold VM. A job may still start cold if no guest is ready.
+- **Ready** counts idle VMs, separate from active jobs. In the CLI, add `--warm-pool 1` to `reserve` with your existing CPU and memory reservations. Check `warm_pool`, `local_activity.warm_vms` and `local_activity.warm_ready` in `status --json`. The target cannot exceed `max_runners`.
+
 ### Why can't another VM start?
 
 Check **Overview → Local capacity** on Mac. **Additional VMs** estimates how many more 2 vCPU, 3 GiB jobs could fit under the saved limits. Actual requests vary. Power, idle time and sharing hours also affect when Runner accepts work.

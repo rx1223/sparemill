@@ -9,12 +9,18 @@ struct LocalRunnerActivity {
     let limit: Int
     let started: Date?
     let allocation: String?
+    let warmVMs: Int
+    let warmReady: Int
+    let warmError: String
 
     init?(_ value: Any?, now: Date = Date()) {
         guard let data = value as? [String: Any], let count = data["running_count"] as? Int else { return nil }
         stage = data["stage"] as? String ?? "idle"
         running = max(0, count)
         limit = max(1, data["max_runners"] as? Int ?? 1)
+        warmVMs = max(0, data["warm_vms"] as? Int ?? 0)
+        warmReady = min(warmVMs, max(0, data["warm_ready"] as? Int ?? 0))
+        warmError = data["warm_error"] as? String ?? ""
         let elapsed = max(0, data["elapsed_seconds"] as? Int ?? 0)
         started = running > 0
             ? (RunnerDate.parse(data["started_at"] as? String ?? "") ?? now.addingTimeInterval(-Double(elapsed)))
@@ -27,6 +33,12 @@ struct LocalRunnerActivity {
     }
 
     var count: String { "\(running) / \(limit)" }
+
+    func warmSummary(chinese: Bool) -> String? {
+        guard warmVMs > 0 || !warmError.isEmpty else { return nil }
+        return chinese ? "\(warmReady) 台就绪 · \(warmVMs - warmReady) 台准备中"
+            : "\(warmReady) ready · \(warmVMs - warmReady) preparing"
+    }
 
     func duration(at now: Date) -> String {
         guard let started else { return "—" }
@@ -83,7 +95,7 @@ struct NativeRunnerView: View {
                 Form {
                     if section == .connection {
                         connection
-                    } else if paired {
+                    } else if paired || flag("can_recover") {
                         sharing
                         RunnerCapacitySection(model: model)
                     } else {
@@ -222,6 +234,19 @@ struct NativeRunnerView: View {
                         }
                     } label: { Label(local.running > 1 ? t("Longest elapsed time", "最长运行时间") : t("Elapsed time", "已运行时间"), systemImage: "timer") }
                     .help(t("Includes time waiting for GitHub after the temporary runner starts.", "从临时 Runner 启动时计时，包括等待 GitHub 分配的时间。"))
+                }
+                if let summary = local.warmSummary(chinese: model.chinese) {
+                    LabeledContent {
+                        Text(summary).monospacedDigit()
+                    } label: { Label(t("Warm Pool", "预热池"), systemImage: "flame") }
+                }
+                if local.warmError == "image" {
+                    Label(t("The VM image could not be prepared. Runner can still start jobs on demand.",
+                            "预热镜像准备失败。Runner 仍可按需启动任务。"), systemImage: "exclamationmark.triangle")
+                        .font(.callout).foregroundStyle(.orange)
+                } else if local.warmError == "capacity" {
+                    Text(t("Warm Pool is waiting for shared resources to become available.", "预热池正在等待可用共享资源。"))
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if let allocation = local.allocation {
                     LabeledContent {
@@ -620,6 +645,7 @@ fileprivate struct RunnerPolicy: Equatable {
     var memoryMiB: Int
     var ac: Bool
     var slots: Int
+    var warmPool: Int
     var idle: Bool
     var hours: RunnerHours
 
@@ -628,8 +654,14 @@ fileprivate struct RunnerPolicy: Equatable {
         memoryMiB = snapshot["reserve_memory_mib"] as? Int ?? 0
         ac = snapshot["only_on_ac"] as? Bool ?? false
         slots = max(1, min(4, snapshot["max_runners"] as? Int ?? 1))
+        warmPool = max(0, min(slots, snapshot["warm_pool"] as? Int ?? 0))
         idle = snapshot["idle_only"] as? Bool ?? false
         hours = RunnerHours(snapshot["schedule"] as? String ?? "off")
+    }
+
+    mutating func setSlots(_ value: Int) {
+        slots = value
+        warmPool = min(warmPool, value)
     }
 
     // A periodic refresh may include settings from CLI or from another operator.
@@ -640,6 +672,12 @@ fileprivate struct RunnerPolicy: Equatable {
         if memoryMiB == previous.memoryMiB { result.memoryMiB = next.memoryMiB }
         if ac == previous.ac { result.ac = next.ac }
         if slots == previous.slots { result.slots = next.slots }
+        if warmPool == previous.warmPool { result.warmPool = next.warmPool }
+        // Keep the draft valid if another client made an incompatible edit.
+        if result.warmPool > result.slots {
+            result.slots = slots
+            result.warmPool = warmPool
+        }
         if idle == previous.idle { result.idle = next.idle }
         if hours == previous.hours { result.hours = next.hours }
         return result
@@ -704,6 +742,9 @@ final class RunnerResourceEdits: ObservableObject {
         if (cpuEdited && current.cpu != base.cpu && old.cpu != current.cpu)
             || (memoryEdited && current.memoryMiB != base.memoryMiB && old.memoryMiB != current.memoryMiB)
             || (old.slots != base.slots && current.slots != base.slots && old.slots != current.slots)
+            || (old.warmPool != base.warmPool && current.warmPool != base.warmPool && old.warmPool != current.warmPool)
+            || (old.warmPool != base.warmPool && current.slots != base.slots && old.warmPool > current.slots)
+            || (old.slots != base.slots && current.warmPool != base.warmPool && current.warmPool > old.slots)
             || (old.hours != base.hours && current.hours != base.hours && old.hours != current.hours) {
             conflict = true
         }
@@ -786,7 +827,7 @@ private struct RunnerResources: View {
                                            value: "\(cpuMax - cpu) vCPU · \(RunnerSize.gib(memoryMax - memory)) GiB")
                         }
                     }
-                    Stepper(value: $edits.draft.slots, in: 1...4) {
+                    Stepper(value: Binding(get: { draft.slots }, set: { edits.draft.setSlots($0) }), in: 1...4) {
                         LabeledContent(t("Maximum parallel VMs", "并发虚拟机上限"), value: String(draft.slots))
                     }
                     Text(t("All teams share this limit and the available CPU and memory. Lowering it lets active jobs finish.",
@@ -797,6 +838,7 @@ private struct RunnerResources: View {
                     Text(t("This Mac has \(cpuMax) CPU cores and \(RunnerSize.gib(memoryMax)) GiB. Actual availability also depends on memory pressure, VM overhead and free storage.",
                            "这台 Mac 共有 \(cpuMax) 核和 \(RunnerSize.gib(memoryMax)) GiB 内存。实际可用量还取决于内存压力、虚拟机开销和磁盘空间。"))
                 }
+                warmPoolControls
                 RunnerCapacitySection(model: model, settings: true)
                 Section(t("Start new jobs", "接收新任务")) {
                     Toggle(t("Only on external power", "仅在接通电源时"), isOn: $edits.draft.ac)
@@ -888,6 +930,26 @@ private struct RunnerResources: View {
         }
     }
 
+    private var warmPoolControls: some View {
+        Section {
+            Picker(t("Warm Pool", "预热池"), selection: $edits.draft.warmPool) {
+                Text(t("Off", "关闭")).tag(0)
+                ForEach(1...draft.slots, id: \.self) { n in
+                    Text(t(n == 1 ? "1 VM" : "\(n) VMs", "\(n) 台")).tag(n)
+                }
+            }
+            if draft.warmPool > 0, let cpu, let memory,
+               cpuMax - cpu < draft.warmPool * 2 || memoryMax - memory < draft.warmPool * (3072 + 512) {
+                Label(t("Your sharing limits allow fewer VMs than requested. Runner will only prepare the VMs that fit.",
+                        "当前共享上限无法容纳全部预热虚拟机。Runner 只会在可用额度内预热。"), systemImage: "info.circle")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text(t("Keep VMs ready for jobs that request 2 vCPU and 3 GiB without Docker. Each single-use VM counts against your slot, CPU and memory limits from the start, including 512 MiB of overhead.",
+                   "预热适用于 2 vCPU、3 GiB 且不需要 Docker 的任务。每台一次性虚拟机从预热开始就占用 1 个并发名额，CPU、内存和额外 512 MiB 开销均计入共享上限。"))
+        }
+    }
+
     private func comparison(_ saved: RunnerPolicy) -> String {
         var lines: [String] = []
         if saved.cpu != draft.cpu { lines.append(t("CPU cores", "CPU 核数") + "  \(saved.cpu) → \(draft.cpu)") }
@@ -895,6 +957,7 @@ private struct RunnerResources: View {
             lines.append(t("Memory", "内存") + "  \(RunnerSize.gib(saved.memoryMiB)) → \(RunnerSize.gib(draft.memoryMiB)) GiB")
         }
         if saved.slots != draft.slots { lines.append(t("Parallel VMs", "并发上限") + "  \(saved.slots) → \(draft.slots)") }
+        if saved.warmPool != draft.warmPool { lines.append(t("Warm Pool", "预热池") + "  \(saved.warmPool) → \(draft.warmPool)") }
         if saved.hours != draft.hours { lines.append(t("Hours", "共享时段") + "  \(saved.hours.schedule) → \(draft.hours.schedule)") }
         return lines.joined(separator: "\n")
     }
@@ -905,6 +968,7 @@ private struct RunnerResources: View {
         if let revision = model.status["reserve_revision"] as? String { fields["revision"] = revision }
         if draft.ac != saved.ac { fields["only_on_ac"] = String(draft.ac) }
         if draft.slots != saved.slots { fields["max_runners"] = String(draft.slots) }
+        if draft.warmPool != saved.warmPool { fields["warm_pool"] = String(draft.warmPool) }
         if draft.idle != saved.idle { fields["idle_only"] = String(draft.idle) }
         if draft.hours != saved.hours { fields["schedule"] = draft.hours.schedule }
         model.perform("reserve", fields)
