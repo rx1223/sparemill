@@ -89,14 +89,23 @@ jobs:
 
 **在 Mac 上**，可在「团队连接」点「粘贴邀请」。重新连上 VPN 后团队仍显示离线，可点「检查连接」。在「资源与时段」调整留给自己的资源，再点「保存更改」。临时切到其他页面会保留草稿。想短暂停止接单时，可从菜单栏选择「暂停 15 分钟」，已接的任务会继续完成。
 
+### 接到任务后再启动虚拟机
+
+**默认关闭预热池，接到任务后才启动虚拟机。** Runner 空闲时只保留一份已关机的 Ubuntu 24.04 模板。模板只占磁盘空间，不占 CPU、内存或并发名额。本机 Runner 的所有连接共用这份模板，无需修改工作流。
+
+首个符合条件的任务会构建模板，下载并校验 GitHub Actions Runner、Node.js 22.23.4 和 pnpm 10.16.1。Runner 为每个任务单独克隆 VM，在开机前按任务要求分配 CPU 和内存。例如，团队 A 的 2 vCPU、3 GiB 任务和团队 B 的 4 vCPU、8 GiB 任务可以使用同一份模板。接单时仍需有足够的共享额度。
+
+Runner 核验克隆机后才传入一次性凭据，任务结束后删除该 VM 和磁盘。模板始终不含 GitHub 凭据和仓库文件。模板满 7 天或构建配置变化后，Runner 会在下次符合条件时重建。
+
+需要 Docker、申请内存小于 1 GiB 或需要其他版本 Actions Runner 的任务会从全新的 Ubuntu 环境启动。Multipass 不支持克隆或磁盘只够启动任务 VM 时，也可以走这条路径。请在工作流中保留安装所需工具和版本的步骤。
+
 ### 为下一个任务预热虚拟机
 
-在共享端打开 **资源与时段 → 预热池**。默认关闭。经常跑 CI 的电脑可以先设为 **1**，设回 **0** 即可关闭。无需修改工作流。
+在专门跑 CI 的电脑上，可以把 **资源与时段 → 预热池** 设为 **1**，提前启动一台 VM，供 2 vCPU、3 GiB 且无需 Docker 的任务使用。设回 **0** 后，空闲时只保留关机模板。
 
-- 从开始准备起，每台 VM 就占用共享额度中的 **1 个并发名额、2 个 vCPU 和 3 GiB 内存**，另计 512 MiB 虚拟化开销。两台共需 4 个 vCPU 和 7 GiB 内存。预热遵守共享时段、插电和空闲限制。暂停共享会回收空闲 VM，已有任务可以跑完。
-- 首次构建会下载并校验 GitHub Actions Runner、Node.js 22.23.4 和 pnpm 10.16.1。请为关机保存的 Ubuntu 24.04 模板预留 20 GiB 磁盘，每台 VM 再留 20 GiB，另为宿主机留 5 GiB。模板不含仓库代码或 GitHub 凭据。模板满 7 天或构建配置变化后，下次使用时会重建。
-- 匹配的任务直接使用已就绪的 VM，沿用原来的并发名额。Runner 核验后才注入一次性凭据，任务结束后删除 VM 及磁盘。未接单的 VM 4 小时后回收。其他规格、需要 Docker 或 Runner 版本不同的任务按原流程冷启动。预热未完成时也可能冷启动。
-- **已就绪** 的 VM 与运行中的任务分开计数。使用 CLI 时，沿用现有的 CPU 和内存预留值，在 `reserve` 加上 `--warm-pool 1`。在 `status --json` 里查看 `warm_pool`、`local_activity.warm_vms` 和 `local_activity.warm_ready`。预热目标不能超过 `max_runners`。
+- 每台 VM 从开始准备起就占用 **1 个并发名额、2 个 vCPU 和 3 GiB 内存**，另计 512 MiB 虚拟化开销。两台共需 4 个 vCPU 和 7 GiB 内存。所有团队共用一个预热池。匹配的任务沿用就绪 VM 的并发名额，其他规格的任务仍可按需克隆模板。
+- 预热遵守共享时段、插电和空闲限制。未接单的 VM 在 4 小时后回收。暂停共享会释放空闲 VM，正在执行的任务可以跑完。
+- 使用 CLI 时，沿用现有的 CPU 和内存预留值，在 `reserve` 加上 `--warm-pool 1`。目标数量 `warm_pool` 不能超过 `max_runners`。在 `status --json` 中，`local_activity.warm_ready` 表示已就绪的 VM 数，`local_activity.warm_vms` 还包括准备中的 VM。两者均与运行中的任务分开计数。
 
 ### 为什么还有资源却开不了下一台虚拟机？
 
@@ -105,6 +114,8 @@ jobs:
 | 本机已有虚拟机数，含准备和回收中的虚拟机 | 0 | 1 | 2 | 3 |
 | --- | ---: | ---: | ---: | ---: |
 | 再开一台时 Multipass 存储卷需要的可用空间 | 25 GiB | 45 GiB | 65 GiB | 85 GiB |
+
+构建模板时需在表中数值的基础上多留 20 GiB，因此没有运行中的 VM 时首次构建需有 45 GiB 可用空间。复用已有的关机模板时按上表计算。
 
 例如，已有两台虚拟机在运行，CPU 还可分享 2 核，内存还可分享 11.5 GiB。如果磁盘只剩 40 GiB，离第三台所需的 65 GiB 还差 25 GiB。共享端会按每台虚拟机最多 20 GiB 的磁盘增长空间计算，另为本机保留 5 GiB。任务结束后会自动复查，也可以点「打开储存空间设置…」查看磁盘占用。
 
@@ -396,7 +407,7 @@ flowchart LR
 
 员工设备无需配置公网入口，coordinator 也无需接收 GitHub webhook。Tailscale 优先尝试直连，网络条件受限时可经过中继。VM 从普通出站链路访问 GitHub 和软件源，tailnet 凭据只留在宿主机。已有企业 VPN 的团队也能将同一个设备 API 放在内网 HTTPS 反向代理之后。设备端要求远程地址使用 HTTPS，同机测试可用 `http://127.0.0.1:8787`。[Tailscale 连接方式](https://tailscale.com/docs/reference/connection-types)
 
-Coordinator 轮询 GitHub 的 queued / in_progress workflow runs 及其中的排队 job，按任务标签扣除已有租约。自动选择架构时，ARM64 和 x64 设备共用同一份待领取任务计数。设备领取租约后，coordinator 签发一次性 JIT 配置。GitHub 决定把哪个符合标签的 job 交给上线的 runner。每台 VM 独立保存租约、恢复记录和删除回执，便于崩溃后逐台核对和清理。初次下载镜像及每次安装软件会增加冷启动时间。若池内没有可用设备，job 会留在 GitHub 队列。用相同标签重跑仍会进入同一队列。要改用 GitHub 托管机器，请取消等待中的运行，再派发已配置托管 runner 标签的工作流。如果工作流提供执行环境选项，也可以在派发时选择托管标签。[GitHub 路由及 ephemeral runner](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
+Coordinator 轮询 GitHub 的 queued / in_progress workflow runs 及其中的排队 job，按任务标签扣除已有租约。自动选择架构时，ARM64 和 x64 设备共用同一份待领取任务计数。设备领取租约后，coordinator 签发一次性 JIT 配置。GitHub 决定把哪个符合标签的 job 交给上线的 runner。每台 VM 独立保存租约、恢复记录和删除回执，便于崩溃后逐台核对和清理。首次构建模板或需要从头安装工具时，启动会较慢。若池内没有可用设备，job 会留在 GitHub 队列。用相同标签重跑仍会进入同一队列。要改用 GitHub 托管机器，请取消等待中的运行，再派发已配置托管 runner 标签的工作流。如果工作流提供执行环境选项，也可以在派发时选择托管标签。[GitHub 路由及 ephemeral runner](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
 
 </details>
 

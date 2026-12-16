@@ -102,6 +102,7 @@ type vmSlot struct {
 	warm         *warmSlot
 	prepared     *intent
 	pendingPurge bool
+	baseRecovery bool
 	lease        string
 	status       Status
 }
@@ -117,14 +118,18 @@ type slotSet struct {
 	capacity  func() (int, int, int, error)
 	report    func(Status)
 
-	mu        sync.Mutex
-	slots     [protocol.MaxSlots]vmSlot
-	offer     Status
-	wake      chan struct{}
-	tasks     sync.WaitGroup
-	builders  sync.WaitGroup
-	warmError string
-	retryWarm time.Time
+	mu            sync.Mutex
+	slots         [protocol.MaxSlots]vmSlot
+	offer         Status
+	wake          chan struct{}
+	tasks         sync.WaitGroup
+	builders      sync.WaitGroup
+	warmError     string
+	retryWarm     time.Time
+	imageOnce     sync.Once
+	imageGate     chan struct{}
+	imageOwner    int // slot index + 1 while accessing the template, protected by mu
+	buildingImage bool
 }
 
 func (p *slotSet) readCapacity() (int, int, int, error) {
@@ -198,7 +203,7 @@ func (p *slotSet) owns(name string) bool {
 		if s.lease == "" {
 			continue
 		}
-		if s.warm != nil && !s.warm.ready && imageName.MatchString(name) {
+		if p.imageOwner == n+1 && imageName.MatchString(name) {
 			image, err := (multipass{bin: p.bin, dir: imageDir(p.cfg.StateDir)}).imageRecord()
 			if err == nil && image.Name == name {
 				return true
@@ -223,6 +228,17 @@ func (p *slotSet) stopping(ctx context.Context) bool {
 	}
 }
 
+// Include the extra disk while a new template is growing. A stopped
+// template's actual disk usage is already reflected by the filesystem.
+func (p *slotSet) diskSlots(active int) int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.buildingImage {
+		return active + 1
+	}
+	return active
+}
+
 func (p *slotSet) claim(ctx context.Context, m multipass) (*protocol.Lease, error) {
 	resources := p.cfg.Resources()
 	used := p.occupancy(-1).ForClaim()
@@ -238,7 +254,7 @@ func (p *slotSet) claim(ctx context.Context, m multipass) (*protocol.Lease, erro
 	if err := m.checkInventory(ctx, p.owns); err != nil {
 		return nil, err
 	}
-	if block := p.check(ctx, resources, used.ActiveVMs); block.State != "" {
+	if block := p.check(ctx, resources, p.diskSlots(used.ActiveVMs)); block.State != "" {
 		p.availability(block)
 		return nil, nil
 	}
@@ -271,6 +287,25 @@ func (p *slotSet) reserve(n int, lease *protocol.Lease) {
 	p.publishLocked()
 }
 
+// Recheck policy after a slow renewal or waiting on another connection's
+// template build. The job already owns slot n, so charge only its siblings.
+func (p *slotSet) launchBlock(ctx context.Context, n int, lease *protocol.Lease) Status {
+	resources := p.cfg.Resources()
+	used := p.occupancy(n)
+	block := p.check(ctx, resources, p.diskSlots(used.ActiveVMs))
+	if block.State == "" {
+		logical, total, available, err := p.readCapacity()
+		cpu, mem := Remaining(logical, total, available, resources, used)
+		if err != nil || lease.CPUs > cpu || lease.MemoryMiB > mem {
+			block = Status{State: "waiting_for_capacity", Message: "当前可共享资源不足以启动这项任务，正在等待下一次接单。"}
+		}
+	}
+	if resources != p.cfg.Resources() {
+		block = Status{State: "connecting", Message: "正在按新设置检查接单条件"}
+	}
+	return block
+}
+
 func (p *slotSet) execute(ctx context.Context, n int, lease *protocol.Lease) error {
 	update := func(s Status) {
 		p.mu.Lock()
@@ -286,33 +321,32 @@ func (p *slotSet) execute(ctx context.Context, n int, lease *protocol.Lease) err
 	guest := p.slots[n].prepared
 	p.mu.Unlock()
 	err := runGuest(ctx, p.client, m, p.arch, lease, update, func(ctx context.Context) bool {
-		resources := p.cfg.Resources()
-		used := p.occupancy(n)
-		block = p.check(ctx, resources, used.ActiveVMs)
-		if block.State == "" {
-			logical, total, available, err := p.readCapacity()
-			cpu, mem := Remaining(logical, total, available, resources, used)
-			if err != nil || lease.CPUs > cpu || lease.MemoryMiB > mem {
-				block = Status{State: "waiting_for_capacity", Message: "当前可共享资源不足以启动这项任务，正在等待下一次接单。"}
-			}
-		}
-		if resources != p.cfg.Resources() {
-			block = Status{State: "connecting", Message: "正在按新设置检查接单条件"}
-		}
+		block = p.launchBlock(ctx, n, lease)
 		return block.State == "" && !p.stopping(ctx)
-	}, guest)
+	}, func(ctx context.Context, progress func(string)) (*intent, error) {
+		if guest != nil {
+			if !warmMatch(lease, p.arch) {
+				return nil, errors.New("预热虚拟机规格不匹配")
+			}
+			return guest, nil
+		}
+		return p.onDemand(ctx, n, lease, progress)
+	})
 	update(Status{State: "cleanup", Message: "正在回收临时 VM", AllocatedCPUs: lease.CPUs, AllocatedMemoryMiB: lease.MemoryMiB})
 	cleanCtx, cancel := context.WithTimeout(context.Background(), 110*time.Second)
 	defer cancel()
 	_, cleanupErr := m.cleanup(cleanCtx)
-	if cleanupErr != nil {
+	p.mu.Lock()
+	pendingBase := p.slots[n].baseRecovery
+	p.mu.Unlock()
+	if cleanupErr != nil || pendingBase {
 		err = errors.Join(err, cleanupErr)
 	} else {
 		err = errors.Join(err, sendReceipt(cleanCtx, p.client, m.dir), finish(cleanCtx, p.client, lease.ID))
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if cleanupErr != nil {
+	if cleanupErr != nil || pendingBase {
 		p.slots[n].pendingPurge = true
 	} else {
 		p.slots[n] = vmSlot{}
@@ -338,6 +372,12 @@ func (p *slotSet) next(ctx context.Context) (int, error) {
 		p.mu.Unlock()
 		if slot.lease != "" && !slot.pendingPurge {
 			continue
+		}
+		if slot.baseRecovery {
+			if err := p.recoverBase(ctx); err != nil {
+				failures = errors.Join(failures, err)
+				continue
+			}
 		}
 		m := p.instance(n)
 		if slot.pendingPurge || hasJournal(m.dir) || pendingReceipt(m.dir) {
@@ -371,6 +411,14 @@ func (p *slotSet) drainSlots() error {
 	p.builders.Wait()
 	err := p.manageWarm(context.Background(), true)
 	p.tasks.Wait()
+	// Even an interrupted first build may still have a running template.
+	for _, slot := range p.slots {
+		if slot.baseRecovery {
+			clean, cancel := context.WithTimeout(context.Background(), 110*time.Second)
+			defer cancel()
+			return errors.Join(err, p.recoverBase(clean))
+		}
+	}
 	return err
 }
 

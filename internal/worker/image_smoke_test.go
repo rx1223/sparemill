@@ -52,7 +52,13 @@ func TestMultipassImageSmoke(t *testing.T) {
 		_ = os.Remove(root)
 	}()
 	var old []string
+	var template string
+	p := slotSet{cfg: Config{StateDir: root, Resources: func() Resources { return Resources{} }}, arch: arch, bin: bin, check: slotAdmission, report: func(Status) {}}
+
 	for index := range 2 {
+		if index == 1 {
+			spec.CPUs, spec.MemoryMiB = 4, 8192
+		}
 		if err := m.checkIdle(ctx); err != nil {
 			t.Fatal(err)
 		}
@@ -64,15 +70,21 @@ func TestMultipassImageSmoke(t *testing.T) {
 		if err != nil || cpu < spec.CPUs || mem < spec.MemoryMiB {
 			t.Fatal("insufficient capacity")
 		}
-		i, err := m.prepare(ctx, "")
-		if err != nil {
-			t.Fatal(err)
-		}
+		lease := spec
+		lease.ID = "smoke"
+		p.reserve(0, &lease)
 		begin := time.Now()
 		t.Logf("preparing guest %d", index+1)
-		if err := m.fromImage(ctx, root, i, arch, &spec); err != nil {
-			t.Fatal(err)
+		i, err := p.onDemand(ctx, 0, &lease, func(stage string) { t.Log(stage) })
+		if err != nil || i == nil {
+			t.Fatalf("on-demand clone unavailable: %v", err)
 		}
+		b := multipass{bin, imageDir(root)}
+		record, err := b.imageRecord()
+		if err != nil || template != "" && template != record.Name || !b.isStopped(ctx, record.Name) {
+			t.Fatal("expected one shared, stopped template")
+		}
+		template = record.Name
 		var output bytes.Buffer
 		const check = `set -eu
   test ! -e /home/ci/previous
@@ -102,6 +114,10 @@ func TestMultipassImageSmoke(t *testing.T) {
 		}
 		if id, err := m.cleanup(ctx); err != nil || id != "smoke" {
 			t.Fatalf("cleanup failed: %v", err)
+		}
+		p.slots[0] = vmSlot{}
+		if err := m.checkIdle(ctx); err != nil {
+			t.Fatal(err)
 		}
 		if err := sendReceipt(ctx, new(recordingClient), root); err != nil || pendingReceipt(root) {
 			t.Fatal("test purge receipt failed")

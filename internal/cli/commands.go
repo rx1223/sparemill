@@ -70,9 +70,9 @@ func Help(role string, english bool) string {
 	}
 	if role == "runner" {
 		if english {
-			intro += "\n--warm-pool defaults to 0 (off). Each idle VM uses one slot, 2 vCPU and 3 GiB plus 512 MiB overhead within your sharing limits."
+			intro += "\n--warm-pool defaults to 0 (off). All teams can still clone a stopped template on demand. The template uses only disk space.\nEach prewarmed VM reserves one slot, 2 vCPUs and 3 GiB plus 512 MiB of overhead within your sharing limits."
 		} else {
-			intro += "\n--warm-pool 默认为 0（关闭）。每台预热虚拟机占用 1 个并发名额、2 vCPU 和 3 GiB 内存，另有 512 MiB 开销，均计入共享上限。"
+			intro += "\n--warm-pool 默认为 0（关闭）。各团队仍可按需克隆关机模板，模板只占磁盘。\n每台预热虚拟机占用 1 个并发名额、2 vCPU 和 3 GiB 内存，另有 512 MiB 开销，均计入共享上限。"
 		}
 	}
 	return "sparemill-" + role + " [--data-dir DIR] [COMMAND] [--json]\n\n" + intro + "\n" + common + commands

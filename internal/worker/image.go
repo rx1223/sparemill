@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,7 +29,7 @@ func (b multipass) imageReady() string { return filepath.Join(b.dir, "ready.json
 func imageKey(i *intent, arch string, spec *protocol.Lease) string {
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(strings.Join([]string{
 		i.Name, i.Marker, "24.04", arch, spec.RunnerVersion, spec.RunnerSHA256,
-		fmt.Sprint(spec.CPUs), fmt.Sprint(spec.MemoryMiB),
+		"shared-base-v2", fmt.Sprint(baseCPUs), fmt.Sprint(baseMemoryMiB),
 		bootstrap, guestScripts, installImageTools, prepareClone,
 	}, "\x00"))))
 }
@@ -96,7 +97,22 @@ func purgeImage(ctx context.Context, root, bin string) error {
 	return nil
 }
 
-func (b multipass) baseImage(ctx context.Context, root, arch string, spec *protocol.Lease) (*intent, error) {
+const (
+	baseCPUs      = 1
+	baseMemoryMiB = 1024
+)
+
+var errImageUnavailable = errors.New("当前无法使用基础镜像")
+
+func imageCompatible(l *protocol.Lease, arch string) bool {
+	return l != nil && !l.Docker && l.CPUs >= baseCPUs && l.MemoryMiB >= baseMemoryMiB && l.RunnerVersion == protocol.RunnerVersion && l.RunnerSHA256 != "" && l.RunnerSHA256 == protocol.RunnerSHA256(arch)
+}
+
+// Only the pinned platform and runner build determine the template. Keep
+// the builder small enough to fit in every eligible job's reservation, even
+// if the first request is much larger than a subsequent request.
+func (b multipass) baseImage(ctx context.Context, root, arch string, canBuild func() bool) (*intent, error) {
+	spec := &protocol.Lease{CPUs: baseCPUs, MemoryMiB: baseMemoryMiB, RunnerVersion: protocol.RunnerVersion, RunnerSHA256: protocol.RunnerSHA256(arch)}
 	if err := recoverImage(ctx, root, b.bin); err != nil {
 		return nil, err
 	}
@@ -112,6 +128,9 @@ func (b multipass) baseImage(ctx context.Context, root, arch string, spec *proto
 		if err := purgeImage(ctx, root, b.bin); err != nil {
 			return nil, err
 		}
+	}
+	if !canBuild() {
+		return nil, errImageUnavailable
 	}
 	if err := os.MkdirAll(b.dir, 0700); err != nil {
 		return nil, err
@@ -160,26 +179,146 @@ func (b multipass) baseImage(ctx context.Context, root, arch string, spec *proto
 	return i, nil
 }
 
-// The dispatch loop reserves a full slot before calling this function. Only
-// one VM runs at a time in that slot, even while refreshing the base image.
-// Caller cleans up the destination journal on every error.
-func (m multipass) fromImage(ctx context.Context, root string, i *intent, arch string, spec *protocol.Lease) error {
-	if root == "" || i == nil || i.Lease != "" || !vmName.MatchString(i.Name) || !vmMarker.MatchString(i.Marker) || !i.Launching || i.Purging || i.RunnerExecuting || hasJournal(m.dir) ||
-		spec == nil || spec.ID != "" || spec.JITConfig != "" || !warmMatch(spec, arch) {
-		return errors.New("预热镜像参数无效")
+// A cache miss may fall back to a fresh install only if no JIT was
+// submitted and any partially configured clone was verifiably removed.
+func (p *slotSet) onDemand(ctx context.Context, n int, lease *protocol.Lease, progress func(string)) (*intent, error) {
+	if !imageCompatible(lease, p.arch) {
+		return nil, nil
+	}
+	m := p.instance(n)
+	i, err := m.prepare(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	p.mu.Lock()
+	p.slots[n].prepared = i
+	p.mu.Unlock()
+	spec := warmSpec(p.arch)
+	spec.CPUs, spec.MemoryMiB = lease.CPUs, lease.MemoryMiB
+	err = p.fromImage(ctx, n, i, &spec, progress)
+	if err == nil {
+		return i, nil
+	}
+	if ctx.Err() != nil || !errors.Is(err, errImageUnavailable) {
+		return nil, err
+	}
+	if hasJournal(m.dir) {
+		if _, cleanupErr := m.cleanup(ctx); cleanupErr != nil {
+			return nil, errors.Join(err, cleanupErr)
+		}
+	}
+	return nil, nil
+}
+
+// The cache gate protects template replacement, recovery and copying. It is
+// released before starting the clone so multiple jobs can boot concurrently.
+// A cancelled request can leave the queue without waiting for another build.
+func (p *slotSet) acquireImage(ctx context.Context) error {
+	p.imageOnce.Do(func() { p.imageGate = make(chan struct{}, 1) })
+	select {
+	case p.imageGate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *slotSet) releaseImage() { <-p.imageGate }
+
+func (p *slotSet) recoverBase(ctx context.Context) error {
+	if err := p.acquireImage(ctx); err != nil {
+		return err
+	}
+	defer p.releaseImage()
+	return recoverImage(ctx, p.cfg.StateDir, p.bin)
+}
+
+// No job identity, token or checkout may ever reach the base, including
+// during the first on-demand build. The guest journal is bound only after
+// replacing the inherited marker and validating the new boot.
+func (p *slotSet) fromImage(ctx context.Context, n int, i *intent, spec *protocol.Lease, progress func(string)) error {
+	m := p.instance(n)
+	if p.cfg.StateDir == "" || i == nil || i.Lease != "" || !vmName.MatchString(i.Name) || !vmMarker.MatchString(i.Marker) || !i.Launching || i.Purging || i.RunnerExecuting || hasJournal(m.dir) || !imageCompatible(spec, p.arch) || spec.ID != "" || spec.JITConfig != "" || spec.Repository != "" || spec.RunnerID != 0 {
+		return errors.New("基础镜像参数无效")
 	}
 	if err := m.invoke(ctx, "", nil, "help", "clone"); err != nil {
-		return errors.New("预热需要支持 clone 的 Multipass")
+		return errImageUnavailable
 	}
-	b := multipass{bin: m.bin, dir: imageDir(root)}
-	base, err := b.baseImage(ctx, root, arch, spec)
+	if err := p.copyImage(ctx, n, i, spec, progress); err != nil {
+		return err
+	}
+	// Each clone is stopped at this point. Resize only the private copy.
+	prefix := "local." + i.Name + "."
+	for _, kv := range []string{"cpus=" + strconv.Itoa(spec.CPUs), "memory=" + strconv.Itoa(spec.MemoryMiB) + "M"} {
+		if err := m.invoke(ctx, "", nil, "set", prefix+kv); err != nil {
+			return fmt.Errorf("%w: 调整虚拟机规格失败", errImageUnavailable)
+		}
+	}
+	return m.startClone(ctx, i, spec)
+}
+
+func (p *slotSet) copyImage(ctx context.Context, n int, i *intent, spec *protocol.Lease, progress func(string)) error {
+	if err := p.acquireImage(ctx); err != nil {
+		return err
+	}
+	defer p.releaseImage()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if block := p.launchBlock(ctx, n, spec); block.State != "" {
+		return errImageUnavailable
+	}
+	m := p.instance(n)
+	root := p.cfg.StateDir
+	b := multipass{bin: p.bin, dir: imageDir(root)}
+	p.mu.Lock()
+	p.imageOwner = n + 1
+	p.mu.Unlock()
+	defer func() {
+		p.mu.Lock()
+		p.imageOwner = 0
+		p.buildingImage = false
+		p.mu.Unlock()
+	}()
+	base, err := b.baseImage(ctx, root, p.arch, func() bool {
+		p.mu.Lock()
+		p.buildingImage = true
+		p.mu.Unlock()
+		if p.check(ctx, p.cfg.Resources(), p.occupancy(n).ActiveVMs+1).State != "" {
+			return false
+		}
+		if progress != nil {
+			progress("正在准备本机基础镜像")
+		}
+		return true
+	})
 	if err != nil {
 		clean, stop := context.WithTimeout(context.Background(), 110*time.Second)
 		defer stop()
-		return errors.Join(err, recoverImage(clean, root, m.bin))
+		if cleanupErr := recoverImage(clean, root, p.bin); cleanupErr != nil {
+			p.mu.Lock()
+			p.slots[n].baseRecovery = true
+			p.mu.Unlock()
+			// An unconfirmed build must retain its reservation. Never
+			// start a fallback VM until recovery is verified.
+			return fmt.Errorf("基础镜像回收失败: %w", cleanupErr)
+		}
+		return fmt.Errorf("%w: %v", errImageUnavailable, err)
 	}
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	building := p.buildingImage
+	p.buildingImage = false
+	p.mu.Unlock()
+	if building {
+		if block := p.launchBlock(ctx, n, spec); block.State != "" {
+			return errImageUnavailable
+		}
+	}
+	if progress != nil {
+		progress("正在从本机镜像创建一次性 VM")
 	}
 	// A crash during rotation can leave either the inherited or fresh marker
 	// in the new disk. Persist both until a read proves rotation succeeded.
@@ -191,15 +330,19 @@ func (m multipass) fromImage(ctx context.Context, root string, i *intent, arch s
 	if err := m.invoke(ctx, "", nil, "clone", base.Name, "--name", i.Name); err != nil {
 		return fmt.Errorf("克隆基础镜像失败: %w", err)
 	}
+	return nil
+}
+
+func (m multipass) startClone(ctx context.Context, i *intent, spec *protocol.Lease) error {
 	if err := m.invoke(ctx, "", nil, "start", i.Name, "--timeout", "120"); err != nil {
-		return fmt.Errorf("启动预热虚拟机失败: %w", err)
+		return fmt.Errorf("启动临时虚拟机失败: %w", err)
 	}
 	inherited := *i
-	inherited.Marker, inherited.ParentMarker = base.Marker, ""
+	inherited.Marker, inherited.ParentMarker = i.ParentMarker, ""
 	if err := m.verify(ctx, &inherited); err != nil {
 		return err
 	}
-	if err := m.guest(ctx, i.Name, prepareClone, nil, "sudo", "-n", "bash", "-s", "--", i.Marker); err != nil {
+	if err := m.guest(ctx, i.Name, prepareClone, nil, "sudo", "-n", "bash", "-s", "--", strconv.Itoa(spec.CPUs), strconv.Itoa(spec.MemoryMiB), i.Marker); err != nil {
 		var failure *exec.ExitError
 		if errors.As(err, &failure) {
 			// Keep all guest output private, including cloud-init logs.
@@ -209,10 +352,10 @@ func (m multipass) fromImage(ctx context.Context, root string, i *intent, arch s
 				46: "Node.js 检查", 47: "pnpm 检查", 48: "写入就绪标记",
 			}
 			if stage := stages[failure.ExitCode()]; stage != "" {
-				return fmt.Errorf("预热虚拟机初始化失败（%s）: %w", stage, err)
+				return fmt.Errorf("临时虚拟机初始化失败（%s）: %w", stage, err)
 			}
 		}
-		return fmt.Errorf("预热虚拟机初始化失败: %w", err)
+		return fmt.Errorf("临时虚拟机初始化失败: %w", err)
 	}
 	i.ParentMarker, i.Launching = "", false
 	if err := m.verify(ctx, i); err != nil {

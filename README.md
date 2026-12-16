@@ -89,14 +89,23 @@ Confirm **Installed version** in **Software Updates**. Update Multipass separate
 
 **On Mac**, choose **Paste invitation** in **Team Connections**. If your team is offline after you reconnect to the VPN, click **Check connections**. To adjust what you keep for yourself, open **Resources & Schedule** and select **Save changes**. You can switch pages without losing the draft. For a short break, choose **Pause for 15 minutes** from the menu bar.
 
+### Start VMs on demand
+
+**By default, no VM runs between jobs.** Warm Pool is off. Runner starts a VM when a job arrives and keeps a stopped Ubuntu 24.04 template on disk afterward. The stopped template uses no CPU, memory or parallel slot. All connections on this Runner share it, with no workflow changes.
+
+The first eligible job builds the template with verified copies of GitHub Actions Runner, Node.js 22.23.4 and pnpm 10.16.1. Runner clones it for each job and sets the requested CPU and memory before boot. For example, one team can run a 2 vCPU, 3 GiB job and another can request 4 vCPUs and 8 GiB from the same template. Each job still needs enough shared capacity.
+
+Runner verifies the clone before passing it one-time credentials. It deletes the job VM and its disk afterward. The template never receives GitHub credentials or repository files. Runner rebuilds it on the next eligible use after seven days or when the image recipe changes.
+
+Jobs that require Docker, less than 1 GiB of memory or a different Actions runner build start from a fresh Ubuntu installation. Runner can also start this way if Multipass lacks cloning support or there is enough space for a job VM only. Keep workflow setup steps for required tools and versions.
+
 ### Keep a VM ready for the next job
 
-In Runner, open **Resources & Schedule → Warm Pool**. It is off by default. Start with **1** on a computer that frequently runs CI. Set it to **0** to stop prewarming. No workflow change is needed.
+On a dedicated CI computer, you can set **Resources & Schedule → Warm Pool** to **1** to keep a VM running for jobs that request 2 vCPUs and 3 GiB without Docker. Set it back to **0** to keep only the stopped template.
 
-- A VM starts counting toward your shared limits as soon as preparation begins. Each one uses **one parallel slot, 2 vCPUs and 3 GiB of memory**, plus 512 MiB of virtualization overhead. Two need 4 vCPUs and 7 GiB in total. Runner respects your schedule, power and idle settings. Pausing retires idle VMs while running jobs finish.
-- The first build downloads and verifies the GitHub Actions runner, Node.js 22.23.4 and pnpm 10.16.1. Allow 20 GiB of disk for the stopped Ubuntu 24.04 template, 20 GiB per guest and 5 GiB for the host. The template contains no repository checkout or GitHub credentials. Runner refreshes it on the next use after seven days or when the image recipe changes.
-- A matching job takes over a ready VM in the same slot. Runner verifies the guest before sending one-time credentials and deletes its disk after the job. Unused guests expire after four hours. Jobs requesting another size, Docker or a different runner build use a fresh cold VM. A job may still start cold if no guest is ready.
-- **Ready** counts idle VMs, separate from active jobs. In the CLI, add `--warm-pool 1` to `reserve` with your existing CPU and memory reservations. Check `warm_pool`, `local_activity.warm_vms` and `local_activity.warm_ready` in `status --json`. The target cannot exceed `max_runners`.
+- Each VM uses **one parallel slot, 2 vCPUs and 3 GiB of memory**, plus 512 MiB of virtualization overhead, from the start of preparation. Two need 4 vCPUs and 7 GiB. All teams share the same pool. A matching job takes over a ready VM in its existing slot. Other sizes can still use the template on demand.
+- Runner respects your schedule, power and idle settings. Unused VMs expire after four hours. Pausing sharing releases idle VMs while active jobs finish.
+- In the CLI, add `--warm-pool 1` to `reserve` with your existing CPU and memory reservations. The target `warm_pool` cannot exceed `max_runners`. In `status --json`, `local_activity.warm_ready` counts ready VMs, and `local_activity.warm_vms` also includes VMs under preparation. Both are separate from running jobs.
 
 ### Why can't another VM start?
 
@@ -105,6 +114,8 @@ Check **Overview → Local capacity** on Mac. **Additional VMs** estimates how m
 | VMs already on this Mac, including setup and cleanup | 0 | 1 | 2 | 3 |
 | --- | ---: | ---: | ---: | ---: |
 | Free space needed on the Multipass volume to start one more | 25 GiB | 45 GiB | 65 GiB | 85 GiB |
+
+Building the template needs an extra 20 GiB of free space. With no active VMs that means 45 GiB for the first build. Reusing a stopped template follows the table above.
 
 For example, two VMs are active and you still have 2 CPU cores and 11.5 GiB of memory to share. With 40 GiB of free space, the third VM needs another 25 GiB. Runner allows for each VM disk to grow to 20 GiB and reserves 5 GiB for the host. It checks again automatically as jobs finish. You can also choose **Show Storage Settings…** to review disk usage.
 
@@ -416,7 +427,7 @@ flowchart LR
 
 Employees can share behind NAT without exposing an inbound port. Coordinator polls GitHub, so it needs no incoming webhook. Tailscale first tries a direct connection and can relay traffic when network conditions require it. The VM uses ordinary outbound access for GitHub and software repositories. Tailnet credentials stay on the host. Teams with an existing corporate VPN can put the same device API behind an internal HTTPS reverse proxy. Remote device connections require HTTPS. For a test on a single host, use `http://127.0.0.1:8787`. [Tailscale connection types](https://tailscale.com/docs/reference/connection-types)
 
-Coordinator polls GitHub for `queued` and `in_progress` workflow runs and their queued jobs. It accounts for existing leases by job label, so ARM64 and x64 devices share one count of unclaimed Auto jobs. When a device claims a lease, Coordinator issues a single-use JIT configuration. GitHub assigns a job with matching labels when the runner comes online. Each VM has its own lease, recovery journal and deletion receipt. Persisted leases and VM ownership markers let Runner reconcile and clean up after a crash. Downloading the first image and installing software for each job add to cold-start time. If a pool has no available devices, jobs stay in GitHub's queue. Rerunning a job with the same runner label sends it back to the same queue. To use a GitHub-hosted runner, cancel the waiting run and dispatch a workflow configured with a hosted runner label, or select that label through an existing workflow input. [GitHub routing and ephemeral runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
+Coordinator polls GitHub for `queued` and `in_progress` workflow runs and their queued jobs. It accounts for existing leases by job label, so ARM64 and x64 devices share one count of unclaimed Auto jobs. When a device claims a lease, Coordinator issues a single-use JIT configuration. GitHub assigns a job with matching labels when the runner comes online. Each VM has its own lease, recovery journal and deletion receipt. Persisted leases and VM ownership markers let Runner reconcile and clean up after a crash. The first template build and jobs that install tools from scratch take longer to start. If a pool has no available devices, jobs stay in GitHub's queue. Rerunning a job with the same runner label sends it back to the same queue. To use a GitHub-hosted runner, cancel the waiting run and dispatch a workflow configured with a hosted runner label, or select that label through an existing workflow input. [GitHub routing and ephemeral runners](https://docs.github.com/en/actions/reference/runners/self-hosted-runners)
 
 </details>
 

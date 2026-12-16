@@ -151,7 +151,7 @@
     <p class="muted">Runner checks the VM storage volume for free space before each job. An active job can finish if the power source changes.</p>
     <label>Maximum parallel VMs across all teams (1–4)<input type="number" name="max_runners" min="1" max="4" value="{{.MaxRunners}}" required></label>
     <label>Warm Pool size (0 turns it off)<input type="number" name="warm_pool" min="0" max="{{.MaxRunners}}" value="{{.WarmPool}}" required></label>
-    <p class="muted">Keep VMs ready for jobs that request 2 vCPU and 3 GiB without Docker. Each single-use VM counts against your slot, CPU and memory limits from the start, including 512 MiB of overhead.</p>
+    <p class="muted">With Warm Pool off, VMs start on demand. All teams can reuse a stopped template that uses only disk space. Each prewarmed VM reserves one slot, 2 vCPUs and 3 GiB plus 512 MiB of overhead for jobs without Docker.</p>
     <label><input type="checkbox" name="idleOnly" {{if .IdleOnly}}checked{{end}}> Accept new jobs only after 15 minutes of inactivity</label>
     <input type="hidden" name="idleOnly" value="off">
     <p class="muted">{{if .MacOS}}Inactivity is measured from the last keyboard, mouse, or other input.{{else}}Inactivity is measured from when your desktop reports that this computer is idle.{{end}}</p>

@@ -24,14 +24,18 @@ func imageDaemon(t *testing.T) multipass {
 set -eu
 cd "$SPAREMILL_IMAGE_TEST"
 printf "%s\n" "$1" >> history
+boot() {
+   printf '%s %s %s\n' "$1" "$(cat "$1/cpus")" "$(cat "$1/memory")" >> boots
+   echo Running > "$1/state"
+}
 case "$1" in
- help) test "$2" = clone ;;
+ help) test "$2" = clone && test ! -e no-clone ;;
  list)
    printf '{"list":['
    sep=''
    for vm in localci-* sparemill-base-*;do
-      test -d "$vm" || continue
-      printf '%s{"name":"%s","state":"%s"}' "$sep" "$vm" "$(cat "$vm/state")"
+      state=$(cat "$vm/state" 2>/dev/null) || continue
+      printf '%s{"name":"%s","state":"%s"}' "$sep" "$vm" "$state"
       sep=,
    done
    printf ']}'
@@ -39,14 +43,38 @@ case "$1" in
  launch)
    mkdir "$4"
    sed -n "s/.*content: '\([^']*\)'.*/\1/p" > "$4/marker"
-   echo Running > "$4/state"
+   test "$5" = --cpus && test "$7" = --memory
+   echo "$6" > "$4/cpus"
+   echo "$8" > "$4/memory"
+   boot "$4"
    ;;
- start) echo Running > "$2/state" ;;
+ start) boot "$2" ;;
  stop) echo Stopped > "$2/state" ;;
  clone)
    test "$(cat "$2/state")" = Stopped
    test -e "$2/runner" && test -e "$2/tools"
-   cp -R "$2" "$4"
+   cp -R "$2" "cloning-$4"
+   mv "cloning-$4" "$4"
+   ;;
+ get|set)
+   key=${2%%=*}
+   field=${key##*.}
+   name=${key#local.}
+   name=${name%.*}
+   test "$key" = "local.$name.$field"
+   case "$field" in cpus|memory) ;; *) exit 93 ;; esac
+   if test "$1" = get;then
+      cat "$name/$field"
+   else
+      test "$(cat "$name/state")" = Stopped
+      test ! -e fail-set
+      value=${2#*=}
+      case "$field" in
+         cpus) printf '%s\n' "$value" | grep -Eq '^[1-9][0-9]*$' ;;
+         memory) printf '%s\n' "$value" | grep -Eq '^[1-9][0-9]*M$' ;;
+      esac
+      echo "$value" > "$name/$field"
+   fi
    ;;
  exec)
    name=$2
@@ -61,24 +89,26 @@ case "$1" in
          touch "$name/submitted"
          ;;
       *"bash -s --"*)
-         cat > script
-         /bin/bash -n script
-         if grep -q 'installdependencies.sh' script;then
+         script=$(mktemp "$name/exec.XXXXXX")
+         trap 'rm -f "$script"' EXIT
+         cat > "$script"
+         /bin/bash -n "$script"
+         if grep -q 'installdependencies.sh' "$script";then
             touch "$name/runner"
-         elif grep -q 'node.tar.xz' script;then
+         elif grep -q 'node.tar.xz' "$script";then
             test ! -e fail-install
             touch "$name/tools"
             if test -e hold-build;then
                touch building
                while test -e hold-build;do sleep .05;done
             fi
-         elif grep -q 'cloud-init status' script;then
+         elif grep -q 'cloud-init status' "$script";then
             for arg do marker="$arg";done
             test ! -e fail-before
             echo "$marker" > "$name/marker"
             test ! -e fail-after
             touch "$name/warm"
-         elif grep -q '/run/sparemill-warm' script;then
+         elif grep -q '/run/sparemill-warm' "$script";then
             for arg do marker="$arg";done
             test "$marker" = "$(cat "$name/marker")"
             test -e "$name/warm" && test ! -e "$name/submitted"
@@ -99,6 +129,12 @@ esac
 		t.Fatal(err)
 	}
 	return multipass{bin, root}
+}
+
+// Direct template tests do not use the host's real admission probes.
+func (m multipass) fromImage(ctx context.Context, root string, i *intent, arch string, spec *protocol.Lease) error {
+	p := slotSet{bin: m.bin, arch: arch, capacity: func() (int, int, int, error) { return 8, 16384, 16384, nil }, cfg: Config{StateDir: root, Resources: func() Resources { return Resources{} }}, check: func(context.Context, Resources, int) Status { return Status{} }}
+	return p.fromImage(ctx, 0, i, spec, nil)
 }
 
 func imageSpec(arch string) *protocol.Lease {
@@ -201,8 +237,8 @@ func TestImageRefusesCredentialsAndUnpinnedArtifacts(t *testing.T) {
 		func(l *protocol.Lease) { l.ID = "assigned" },
 		func(l *protocol.Lease) { l.JITConfig = "must-not-enter-template" },
 		func(l *protocol.Lease) { l.Docker = true },
-		func(l *protocol.Lease) { l.CPUs++ },
-		func(l *protocol.Lease) { l.MemoryMiB++ },
+		func(l *protocol.Lease) { l.CPUs = 0 },
+		func(l *protocol.Lease) { l.MemoryMiB = 512 },
 		func(l *protocol.Lease) { l.RunnerSHA256 = protocol.RunnerSHA256("arm64") },
 		func(l *protocol.Lease) { l.RunnerVersion = "9.9.9" },
 	} {

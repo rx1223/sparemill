@@ -277,3 +277,17 @@ func TestLocalizedCLILeavesNamesAndProtocolValuesIntact(t *testing.T) {
 		t.Fatalf("unexpected localized response: %+v", result)
 	}
 }
+
+func TestRunnerHelpSeparatesTemplateFromWarmPool(t *testing.T) {
+	for english, phrases := range map[bool][]string{
+		true:  {"stopped template", "only disk space", "--warm-pool defaults to 0"},
+		false: {"关机模板", "只占磁盘", "--warm-pool 默认为 0"},
+	} {
+		help := Help("runner", english)
+		for _, phrase := range phrases {
+			if !strings.Contains(help, phrase) {
+				t.Errorf("runner help missing %q", phrase)
+			}
+		}
+	}
+}

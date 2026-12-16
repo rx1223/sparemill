@@ -140,12 +140,12 @@ func TestWarmPoolHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			launches := 1 // first build only
+			clones := 1 // one warm guest, plus a new clone if a different size was requested
 			if mismatch {
-				launches++
+				clones++
 			}
 			handed, err := filepath.Glob(filepath.Join(root, "deleted-localci-*", "submitted"))
-			if err != nil || len(handed) != 1 || (handed[0] == filepath.Join(root, "deleted-"+i.Name, "submitted")) == mismatch || strings.Count(string(data), "launch\n") != launches {
+			if err != nil || len(handed) != 1 || (handed[0] == filepath.Join(root, "deleted-"+i.Name, "submitted")) == mismatch || strings.Count(string(data), "launch\n") != 1 || strings.Count(string(data), "clone\n") != clones {
 				t.Fatalf("expected exactly one JIT on the correct guest: %v %v\n%s", handed, err, data)
 			}
 		})

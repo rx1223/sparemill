@@ -945,8 +945,8 @@ private struct RunnerResources: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
         } footer: {
-            Text(t("Keep VMs ready for jobs that request 2 vCPU and 3 GiB without Docker. Each single-use VM counts against your slot, CPU and memory limits from the start, including 512 MiB of overhead.",
-                   "预热适用于 2 vCPU、3 GiB 且不需要 Docker 的任务。每台一次性虚拟机从预热开始就占用 1 个并发名额，CPU、内存和额外 512 MiB 开销均计入共享上限。"))
+            Text(t("With Warm Pool off, VMs start on demand. All teams can reuse a stopped template that uses only disk space. Each prewarmed VM reserves one slot, 2 vCPUs and 3 GiB plus 512 MiB of overhead for jobs without Docker.",
+                   "关闭预热池时，接到任务才启动虚拟机。各团队可共用一份关机模板，闲时只占磁盘。每台预热 VM 从准备起就占用 1 个并发名额、2 vCPU 和 3 GiB 内存，另计 512 MiB 开销，适用于无需 Docker 的任务。"))
         }
     }
 

@@ -65,6 +65,12 @@ sys.exit(0 if state.get("status") == "done" and not state.get("errors") else 1)'
     *) exit "$stage" ;;
 esac
 stage=42
+# Check the booted guest too. Linux reserves some RAM for the kernel.
+test "$(nproc --all)" = "$1"
+kib=$(awk '/^MemTotal:/ {print $2}' /proc/meminfo)
+test "$kib" -le "$(($2 * 1024))"
+test "$kib" -ge "$(($2 * 700))"
+shift 2
 test -s /etc/machine-id
 test -s /etc/ssh/ssh_host_ed25519_key.pub
 test ! -e /run/sparemill-jit

@@ -151,7 +151,7 @@
     <p class="muted">开始新任务前会检查 VM 存储卷是否有足够空间。切换电源时，已运行的任务会继续完成。</p>
     <label>本机所有团队共用的并发虚拟机上限（1–4）<input type="number" name="max_runners" min="1" max="4" value="{{.MaxRunners}}" required></label>
     <label>预热池大小（0 表示关闭）<input type="number" name="warm_pool" min="0" max="{{.MaxRunners}}" value="{{.WarmPool}}" required></label>
-    <p class="muted">预热适用于 2 vCPU、3 GiB 且不需要 Docker 的任务。每台一次性虚拟机从预热开始就占用 1 个并发名额，CPU、内存和额外 512 MiB 开销均计入共享上限。</p>
+    <p class="muted">关闭预热池时，接到任务才启动虚拟机。各团队可共用一份关机模板，闲时只占磁盘。每台预热 VM 从准备起就占用 1 个并发名额、2 vCPU 和 3 GiB 内存，另计 512 MiB 开销，适用于无需 Docker 的任务。</p>
     <label><input type="checkbox" name="idleOnly" {{if .IdleOnly}}checked{{end}}> 仅在电脑连续空闲 15 分钟后接新任务</label>
     <input type="hidden" name="idleOnly" value="off">
     <p class="muted">{{if .MacOS}}空闲时长按最近一次键盘或鼠标等输入活动计算。{{else}}空闲时长从本机图形桌面向系统报告空闲时开始计算。{{end}}</p>

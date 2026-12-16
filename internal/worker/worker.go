@@ -141,7 +141,7 @@ func runLease(ctx context.Context, c Client, m multipass, arch string, lease *pr
 	return runGuest(ctx, c, m, arch, lease, report, mayLaunch, nil)
 }
 
-func runGuest(ctx context.Context, c Client, m multipass, arch string, lease *protocol.Lease, report func(Status), mayLaunch func(context.Context) bool, guest *intent) (leaseErr error) {
+func runGuest(ctx context.Context, c Client, m multipass, arch string, lease *protocol.Lease, report func(Status), mayLaunch func(context.Context) bool, provision func(context.Context, func(string)) (*intent, error)) (leaseErr error) {
 	ctx, timeout := context.WithTimeout(ctx, 6*time.Hour)
 	defer timeout()
 	ctx, cancel := context.WithCancelCause(ctx)
@@ -172,11 +172,20 @@ func runGuest(ctx context.Context, c Client, m multipass, arch string, lease *pr
 		return nil
 	}
 	activity := Status{State: "working", Message: "正在创建全新的 Ubuntu 24.04 VM", AllocatedCPUs: lease.CPUs, AllocatedMemoryMiB: lease.MemoryMiB}
-	i := guest
-	if i != nil {
-		if !warmMatch(lease, arch) {
-			return errors.New("预热虚拟机规格不匹配")
+	var i *intent
+	if provision != nil {
+		i, err = provision(ctx, func(stage string) { activity.Message = stage; report(activity) })
+		if err != nil {
+			return err
 		}
+		if i == nil && imageCompatible(lease, arch) {
+			if !mayLaunch(ctx) {
+				return nil
+			}
+			activity.Message = "正在创建全新的 Ubuntu 24.04 VM"
+		}
+	}
+	if i != nil {
 		if err := m.bindWarm(ctx, i, lease.ID); err != nil {
 			return err
 		}

@@ -37,7 +37,7 @@ func warmSpec(arch string) protocol.Lease {
 
 func warmMatch(l *protocol.Lease, arch string) bool {
 	spec := warmSpec(arch)
-	return !l.Docker && l.CPUs == spec.CPUs && l.MemoryMiB == spec.MemoryMiB && l.RunnerVersion == spec.RunnerVersion && l.RunnerSHA256 == spec.RunnerSHA256 && spec.RunnerSHA256 != ""
+	return imageCompatible(l, arch) && l.CPUs == spec.CPUs && l.MemoryMiB == spec.MemoryMiB
 }
 
 // For a single offer only, idle guests can be handed over or retired. No
@@ -102,7 +102,7 @@ func (p *slotSet) startWarm(ctx context.Context, n int) {
 		i, err := m.prepare(build, "")
 		if err == nil {
 			spec := warmSpec(p.arch)
-			err = m.fromImage(build, p.cfg.StateDir, i, p.arch, &spec)
+			err = p.fromImage(build, n, i, &spec, nil)
 		}
 		w.result <- warmResult{i, err}
 		p.signal()
@@ -112,8 +112,12 @@ func (p *slotSet) startWarm(ctx context.Context, n int) {
 func (p *slotSet) fitsWarm(ctx context.Context, r Resources, used Status) bool {
 	logical, total, available, err := p.readCapacity()
 	cpu, mem := Remaining(logical, total, available, r, used)
-	// Keep the stopped base disk as well as the running clones within disk admission.
-	return err == nil && cpu >= WarmCPUs && mem >= WarmMemoryMiB && p.check(ctx, r, used.ActiveVMs+1).State == ""
+	// A completed template is already included in the volume's usage.
+	disks := p.diskSlots(used.ActiveVMs)
+	if !hasImage(p.cfg.StateDir) {
+		disks = used.ActiveVMs + 1
+	}
+	return err == nil && cpu >= WarmCPUs && mem >= WarmMemoryMiB && p.check(ctx, r, disks).State == ""
 }
 
 // A purge must be confirmed before the reservation can be reused.
@@ -135,8 +139,11 @@ func (p *slotSet) retireWarm(n int) error {
 	if _, err := p.instance(n).cleanup(ctx); err != nil {
 		return err
 	}
-	if w.failed {
-		if err := recoverImage(ctx, p.cfg.StateDir, p.bin); err != nil {
+	p.mu.Lock()
+	needsRecovery := p.slots[n].baseRecovery
+	p.mu.Unlock()
+	if needsRecovery {
+		if err := p.recoverBase(ctx); err != nil {
 			return err
 		}
 	}
@@ -237,13 +244,13 @@ func (p *slotSet) assign(ctx context.Context, free int, l *protocol.Lease) (int,
 func (m multipass) bindWarm(ctx context.Context, i *intent, id string) error {
 	var journal intent
 	if store.Load(m.journal(), &journal) != nil || !vmName.MatchString(i.Name) || !vmMarker.MatchString(i.Marker) || i.Name != journal.Name || i.Marker != journal.Marker || journal.Lease != "" || journal.Launching || journal.Purging || journal.RunnerExecuting || journal.ParentMarker != "" || time.Since(i.Created) >= warmLifetime {
-		return errors.New("预热虚拟机记录不匹配")
+		return errors.New("临时虚拟机记录不匹配")
 	}
 	if err := m.verify(ctx, i); err != nil {
 		return err
 	}
 	if err := m.guest(ctx, i.Name, checkReadyGuest, nil, "sudo", "-n", "bash", "-s", "--", i.Marker); err != nil {
-		return errors.New("预热虚拟机已失效，请等待自动重建")
+		return errors.New("临时虚拟机已失效，请等待自动重建")
 	}
 	i.Lease = id
 	return store.Save(m.journal(), i)
