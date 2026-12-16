@@ -1,7 +1,5 @@
 package apps
 
-import "errors"
-
 // UpdateDrain closes admission across all teams without stopping the worker.
 // Unlike a normal pause, an update must allow even a just-accepted lease to
 // finish launching, running and cleaning up. The router takes the same mutex
@@ -43,7 +41,7 @@ func (p *runnerPanel) UpdateWasSharing() bool {
 	a := p.app
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.updateReady && (a.phase == "share" || a.resumeOnUpdate) && a.prefs.ResumeAt == nil && a.prefs.enabled()
+	return a.updateReady && (a.phase == "share" || a.resumePendingLocked()) && a.prefs.ResumeAt == nil && a.prefs.enabled()
 }
 
 // ResumeAfterUpdate is called only by the fresh service after localui has
@@ -52,14 +50,5 @@ func (p *runnerPanel) ResumeAfterUpdate() error {
 	a := p.app
 	a.actions.Lock()
 	defer a.actions.Unlock()
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.closed || a.ctx.Err() != nil {
-		return errors.New("程序正在退出")
-	}
-	if a.prefs.ResumeAt == nil && a.prefs.enabled() && (a.phase == "" || a.phase == "recover") {
-		a.resumeOnUpdate = true
-		a.changed()
-	}
-	return nil
+	return a.queueResume(false)
 }

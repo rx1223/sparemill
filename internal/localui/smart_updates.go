@@ -31,16 +31,27 @@ func newerRelease(target, current string) bool {
 
 // Never persist drafts or leave the scheduler drained while the user edits.
 // The first clean poll automatically resumes the usual idle check.
-func (u *desktopUpdates) desktopPoll(editing bool) (string, bool) {
+func (u *desktopUpdates) desktopPoll(editing bool, state *MenuState) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if editing && u.view.Staged && !u.view.Postponed && !u.committed && u.ctx.Err() == nil {
+	v := u.view
+	if v.Postponed || u.committed || u.ctx.Err() != nil || v.Busy {
+		return
+	}
+	// Expose only a checked release to the menu. A manual update must
+	// never drain work or authorize a restart.
+	if newerRelease(v.Target, Version) && (v.Staged || v.Automatic) {
+		state.UpdateTarget, state.UpdateManual = v.Target, !v.Staged
+	}
+	if editing && v.Staged {
 		u.releaseDrainLocked()
 		u.view.Message = "新版已准备好。请先完成编辑，再自动重启。"
-		return u.view.Message, false
+		state.Detail = u.view.Message
+		return
 	}
-	notice, ready, _ := u.advanceLocked(false)
-	return notice, ready
+	if notice, ready, _ := u.advanceLocked(false); notice != "" {
+		state.Detail, state.UpdateReady = notice, ready
+	}
 }
 
 // Start draining only for a live native host. A CLI-only service must never
@@ -66,7 +77,7 @@ func (u *desktopUpdates) advanceLocked(commit bool) (string, bool, *updatePlan) 
 	} else if !idle {
 		v.Message = "新版已准备好。正在等待收尾或设置完成，随后会自动重启。"
 	} else {
-		v.Message = "新版已准备好。当前空闲，正在自动重启。"
+		v.Message = "新版已准备好。当前空闲，即将自动重启。"
 	}
 	// Refreshing the menu keeps the temporary drain alive. Release it if
 	// the app is killed or can no longer communicate with its service.

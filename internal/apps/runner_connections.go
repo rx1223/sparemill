@@ -84,6 +84,11 @@ func (p runnerPrefs) team(id string) (runnerTeam, bool) {
 	return runnerTeam{}, false
 }
 
+// A draining team is retained only until its last VM is reclaimed.
+func (p runnerPrefs) hasPairing() bool {
+	return slices.ContainsFunc(p.teams(), func(t runnerTeam) bool { return !t.Draining })
+}
+
 func (p runnerPrefs) enabled() bool {
 	for _, t := range p.teams() {
 		if !t.Paused && !t.Draining {
@@ -219,6 +224,9 @@ func (a *runnerApp) removeDrainedLocked() error {
 func (a *runnerApp) saveTeamsLocked(teams []runnerTeam) error {
 	p := a.prefs
 	p.setTeams(teams)
+	if !p.hasPairing() {
+		p.ShareAtLogin = false
+	}
 	if !p.enabled() {
 		p.ResumeAt = nil
 	}
@@ -226,7 +234,7 @@ func (a *runnerApp) saveTeamsLocked(teams []runnerTeam) error {
 		return err
 	}
 	if !p.enabled() {
-		a.resumeOnUpdate = false
+		a.clearResumeLocked()
 	}
 	if len(teams) == 0 && a.phase == "share" {
 		close(a.drain)

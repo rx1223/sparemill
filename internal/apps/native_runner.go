@@ -59,6 +59,14 @@ func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields 
 	a.actions.Lock()
 	defer a.actions.Unlock()
 	switch command {
+	case "login-policy":
+		enabled, err := nativeBool(fields, "enabled")
+		if err != nil || enabled == nil {
+			return nil, errors.New("Invalid setting")
+		}
+		return nil, a.setShareAtLogin(*enabled)
+	case "login-start":
+		return nil, a.queueResume(true)
 	case "check-connections":
 		// Wake the existing heartbeat loop. Never start a second simultaneous
 		// probe or send credentials to an address provided by the UI.

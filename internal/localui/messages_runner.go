@@ -182,7 +182,7 @@ var runnerEnglish = map[string]string{
 	"新版已准备好。已暂停接单，等待 %d 个任务完成并清理后自动重启。":   "Update ready. Active jobs remaining: %s. New jobs are on hold until cleanup and restart.",
 	"新版已准备好。正在等待收尾或设置完成，随后会自动重启。":         "Update ready. SpareMill will restart when cleanup or setup finishes.",
 	"新版已准备好。请先完成编辑，再自动重启。":                "Update ready. Finish editing before the app restarts automatically.",
-	"新版已准备好。当前空闲，正在自动重启。":                 "Update ready. No jobs are active. Restarting now…",
+	"新版已准备好。当前空闲，即将自动重启。":                 "Update ready. No jobs are active. Restarting soon…",
 	"已推迟自动重启。可以恢复自动重启，也可以在退出应用时安装。":       "Automatic restart postponed. Resume it here or quit the app to install the update.",
 	"无法更改本次重启安排。":                         "This restart can no longer be changed.",
 	"无法确认更新状态，已保留当前版本。请稍后检查更新。":           "Unable to confirm the update. Check for updates again later.",

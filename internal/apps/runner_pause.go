@@ -66,7 +66,10 @@ func (a *runnerApp) pauseSharing(duration, until string) error {
 	if at != nil && (!p.enabled() || phase != "share" && p.ResumeAt == nil) {
 		return errors.New("请先开启共享，再设置定时暂停")
 	}
-	if at != nil || p.ResumeAt != nil {
+	if at != nil || p.ResumeAt != nil || p.ShareAtLogin {
+		if at == nil {
+			p.ShareAtLogin = false // An indefinite pause revokes future automatic starts.
+		}
 		p.ResumeAt = at
 		if err := a.save(p); err != nil {
 			return err
@@ -81,8 +84,7 @@ func (a *runnerApp) pauseSharing(duration, until string) error {
 	if a.phase == "" && !a.recoveryFailed {
 		a.status = worker.Status{}
 	}
-	a.resumeOnUpdate = false
-	a.resumeRetryAt = time.Time{}
+	a.clearResumeLocked()
 	a.changed()
 	return nil
 }
@@ -108,8 +110,71 @@ func (a *runnerApp) delayResume(err error) {
 	a.resumeRetryAt = time.Now().Add(30 * time.Second)
 }
 
-// Caller holds mu. A pending update resume has no on-disk deadline and never
-// supersedes a real timer. Both paths wait for recovery and any host retry.
+// Caller holds actions. Changing the next login's policy never starts a
+// worker or interrupts one already running.
+func (a *runnerApp) setShareAtLogin(enabled bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.updateReady || a.ctx.Err() != nil {
+		return errors.New("程序正在退出")
+	}
+	p := a.prefs
+	if enabled && !p.hasPairing() {
+		return errors.New("请先将这台电脑与协调端配对")
+	}
+	if p.ShareAtLogin == enabled {
+		return nil
+	}
+	p.ShareAtLogin = enabled
+	if err := a.saveLocked(p); err != nil {
+		return err
+	}
+	if !enabled && a.resumeOnLogin {
+		a.resumeOnLogin = false
+		if !a.resumeOnUpdate {
+			a.resumeRetryAt = time.Time{}
+			if a.phase == "" && !a.recoveryFailed {
+				a.status.Message = ""
+			}
+		}
+	}
+	return nil
+}
+
+// Caller holds actions. Queue the request behind startup recovery, leaving
+// runtime checks and retries to the single resume loop.
+func (a *runnerApp) queueResume(login bool) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.closed || a.updateReady || a.ctx.Err() != nil {
+		return errors.New("程序正在退出")
+	}
+	if login && !a.prefs.ShareAtLogin {
+		return nil
+	}
+	if a.prefs.ResumeAt != nil || !a.prefs.enabled() || (a.phase != "" && a.phase != "recover") {
+		return nil
+	}
+	if login {
+		a.resumeOnLogin = true
+	} else {
+		a.resumeOnUpdate = true
+	}
+	a.changed()
+	return nil
+}
+
+// Caller holds mu. Login and update requests share the timer's retry path,
+// but neither may start earlier than an explicit timed pause.
+func (a *runnerApp) resumePendingLocked() bool {
+	return a.resumeOnUpdate || a.resumeOnLogin
+}
+
+func (a *runnerApp) clearResumeLocked() {
+	a.resumeOnUpdate, a.resumeOnLogin = false, false
+	a.resumeRetryAt = time.Time{}
+}
+
 func (a *runnerApp) nextResumeLocked() (time.Time, bool) {
 	if a.closed || a.updating || a.recoveryFailed || a.phase != "" || a.prefs.Token == "" {
 		return time.Time{}, false
@@ -119,7 +184,7 @@ func (a *runnerApp) nextResumeLocked() (time.Time, bool) {
 		if at.Before(*a.prefs.ResumeAt) {
 			at = *a.prefs.ResumeAt
 		}
-	} else if !a.resumeOnUpdate {
+	} else if !a.resumePendingLocked() {
 		return time.Time{}, false
 	}
 	return at, true

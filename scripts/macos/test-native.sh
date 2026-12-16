@@ -12,6 +12,6 @@ for role in Runner Coordinator; do
     source="$scratch/Native$role.swift"
     cat "Native$role.swift" "tests/${role}Checks.swift" > "$source"
     xcrun swiftc -swift-version 5 -parse-as-library -D "$flag" \
-        -target "$(uname -m)-apple-macos14.0" NativePanel.swift "$source" -o "$scratch/$role"
+        -target "$(uname -m)-apple-macos14.0" NativePanel.swift DesktopPolicy.swift "$source" -o "$scratch/$role"
     "$scratch/$role"
 done

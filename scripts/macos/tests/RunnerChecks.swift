@@ -1,6 +1,48 @@
 @main
 enum RunnerModelChecks {
     static func main() {
+        let login = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
+                                           targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
+                                           transactionID: AETransactionID(kAnyTransactionID))
+        precondition(!DesktopLaunch.isLogin(nil, enabled: true, arguments: []))
+        precondition(!DesktopLaunch.isLogin(login, enabled: true, arguments: []))
+        login.setParam(NSAppleEventDescriptor(enumCode: OSType(keyAELaunchedAsLogInItem)), forKeyword: AEKeyword(keyAEPropData))
+        precondition(DesktopLaunch.isLogin(login, enabled: true, arguments: []))
+        precondition(!DesktopLaunch.isLogin(login, enabled: false, arguments: []))
+        for flag in ["--data-dir", "--resume-update"] {
+            precondition(!DesktopLaunch.isLogin(login, enabled: true, arguments: [flag, "test"]))
+        }
+
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        for role in ["runner", "coordinator"] {
+            let standard = support.appendingPathComponent("Local CI").appendingPathComponent(role)
+            precondition(!DesktopLaunch.isCustomProfile([], role: role))
+            precondition(!DesktopLaunch.isCustomProfile(["--data-dir", standard.path + "/", "--resume-update", "test"], role: role))
+            precondition(DesktopLaunch.isCustomProfile(["--data-dir", standard.path + "-other"], role: role))
+        }
+
+        var notice = UpdateNotice()
+        notice.receive("2.0.0", manual: false, ready: false, now: 0)
+        precondition(notice.action(now: 60, blocked: false) == .remind(nil))
+        notice.receive("2.0.0", manual: false, ready: true, now: 60)
+        notice.receive("2.0.0", manual: false, ready: true, now: 66)
+        precondition(notice.action(now: 79, blocked: false) == .remind(1))
+        precondition(notice.action(now: 80, blocked: true) == .remind(nil))
+        notice.receive("2.0.0", manual: false, ready: true, now: 90)
+        precondition(notice.action(now: 110, blocked: false) == .confirm)
+        notice.dismiss()
+        precondition(notice.action(now: 120, blocked: false) == .hidden)
+        notice.receive("2.0.0", manual: true, ready: false, now: 130)
+        notice.dismiss()
+        notice.receive("2.0.0", manual: true, ready: false, now: 140)
+        precondition(notice.action(now: 160, blocked: false) == .hidden)
+        notice.receive("2.0.0", manual: false, ready: false, now: 170)
+        notice.approve()
+        precondition(notice.action(now: 171, blocked: false) == .hidden)
+        notice.receive("2.0.0", manual: false, ready: true, now: 175)
+        precondition(notice.action(now: 175, blocked: false) == .confirm)
+        print("Login events, update grace period, postponement and busy approvals passed.")
+
         let checks: [(String, String, RunnerInvitation.Issue?)] = [
             ("", "", .empty), ("  https://example.test:8787\n  test-code  ", "", nil),
             ("http://localhost:8787 code", "", nil), ("http://127.0.0.1:8787 code", "", nil),

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import ServiceManagement
 
 enum NativeSection: String, CaseIterable, Identifiable {
     case overview, resources, connection, jobs, devices, github, repository, pools, general, updates
@@ -403,6 +404,7 @@ private struct DesktopRoot: View {
                                 Text("简体中文").tag("zh-CN")
                             }.disabled(model.busy)
                         }
+                        LoginSettings(model: model)
                         Section(model.t("About", "关于")) {
                             LabeledContent(model.t("Version", "版本"), value: model.version)
                             Button(model.t("Software Updates…", "软件更新…")) { model.navigate(.updates) }
@@ -505,8 +507,8 @@ private struct NativeUpdates: View {
                     LabeledContent(label, value: next)
                 }
                 if available {
-                    Text(model.t("When enabled, automatic checks start shortly after launch and repeat about every six hours. If an update is ready, SpareMill pauses new jobs, waits for jobs and cleanup to finish, then restarts and restores your sharing or pause state.",
-                                 "开启自动检查后，应用会在启动后稍等片刻再检查，之后约每 6 小时检查一次。新版就绪后先暂停接单，等任务及清理完成再自动重启，并恢复原先的共享或暂停状态。"))
+                    Text(model.t("Check shortly after launch and about every six hours. A reminder appears at the bottom right when an update is ready. After jobs and cleanup finish, you have 20 seconds to postpone the restart. Your sharing or pause state is preserved.",
+                                 "开启后，应用会在启动不久后检查，此后约每 6 小时检查一次。新版就绪时屏幕右下角会弹出提醒。任务及清理结束后有 20 秒可选择推迟重启，更新后恢复原先的共享或暂停状态。"))
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text(model.t("Automatic updates are unavailable in this build. Download the latest Mac app from GitHub.",
@@ -671,3 +673,61 @@ struct RunnerCapacitySection: View {
     }
 }
 #endif
+
+private struct LoginSettings: View {
+    @ObservedObject var model: NativePanelModel
+    @State private var status = SMAppService.mainApp.status
+    private var customProfile: Bool { DesktopLaunch.isCustomProfile(CommandLine.arguments, role: model.role) }
+    private var sharing: Bool { model.status["share_at_login"] as? Bool == true }
+
+    var body: some View {
+        Section(model.t("Login", "登录")) {
+            Toggle(model.t("Open at Login", "登录时打开"), isOn: Binding(
+                get: { status == .enabled }, set: setLogin
+            ))
+            .disabled(customProfile || model.busy || status == .requiresApproval)
+            if customProfile {
+                Text(model.t("Open the app with its default profile to change login settings.",
+                             "请用默认配置打开应用，再修改登录设置。"))
+            } else if status == .requiresApproval {
+                Button(model.t("Allow in System Settings…", "前往系统设置允许…")) {
+                    SMAppService.openSystemSettingsLoginItems()
+                }
+            } else {
+                Text(model.t("Start in the menu bar without opening a window.", "登录后在菜单栏运行，不打开窗口。"))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            #if SPAREMILL_RUNNER
+            let paired = model.status["paired"] as? Bool == true
+            Toggle(model.t("Share at Login", "登录后自动共享"), isOn: Binding(
+                get: { sharing },
+                set: { model.perform("login-policy", ["enabled": String($0)]) }
+            )).disabled(customProfile || model.busy || (!sharing && (status != .enabled || !paired)))
+            Text(!paired ? model.t("Pair with a Coordinator first.", "请先与管理端配对。") :
+                 status != .enabled ? model.t("Enable Open at Login to start sharing when you sign in.", "请先开启「登录时打开」，才会在登录时共享。") :
+                 model.t("Uses your resource limits and schedule. Pausing without a timer turns this off.",
+                         "遵循资源上限和共享时段。手动暂停且不设恢复时间会关闭此选项。"))
+                .font(.callout).foregroundStyle(.secondary)
+            #endif
+        }
+        .onAppear { status = SMAppService.mainApp.status }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            status = SMAppService.mainApp.status
+        }
+    }
+
+    private func setLogin(_ enabled: Bool) {
+        let service = SMAppService.mainApp
+        defer { status = service.status }
+        do {
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+                if sharing { model.perform("login-policy", ["enabled": "false"]) }
+            }
+        } catch {
+            model.errorMessage = model.t("Couldn’t change the login item. ", "无法修改登录项。") + error.localizedDescription
+        }
+    }
+}

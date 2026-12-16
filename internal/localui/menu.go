@@ -28,6 +28,8 @@ type MenuState struct {
 	OfferState     string          `json:"offer_state,omitempty"`
 	ServiceVersion string          `json:"service_version,omitempty"`
 	UpdateReady    bool            `json:"update_ready,omitempty"`
+	UpdateTarget   string          `json:"update_target,omitempty"`
+	UpdateManual   bool            `json:"update_manual,omitempty"`
 	LocalActivity  *RunnerActivity `json:"local_activity,omitempty"`
 	Role           string          `json:"role"`
 	Label          string          `json:"label"`
@@ -163,10 +165,7 @@ func desktopCommands(handler http.Handler, language *languagePreference, updates
 		state.Language = language.current()
 		state.Command = input.Command
 		if updates != nil && err == nil && (input.Command == "status" || input.Command == "refresh" || input.Command == "update-resume" || input.Command == "update-confirm") {
-			if notice, ready := updates.desktopPoll(input.Fields["editing"] == "true"); notice != "" {
-				state.Detail = notice
-				state.UpdateReady = ready
-			}
+			updates.desktopPoll(input.Fields["editing"] == "true", &state)
 		}
 		// Menu-bar polling needs no workflow history or fresh GitHub reads.
 		if input.Command != "status" && input.Command != "update-confirm" {

@@ -175,6 +175,7 @@ func (u *desktopUpdates) startLocked(manual bool) {
 	u.stopScheduleLocked()
 	ctx, cancel := context.WithTimeout(u.ctx, 10*time.Minute)
 	u.view.Busy, u.view.Message = true, "正在检查 GitHub 上的 SpareMill 更新…"
+	u.view.Target = ""
 	u.cancelCheck = cancel
 	u.wg.Add(1)
 	go func() {
@@ -230,6 +231,12 @@ func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool, 
 	}
 	if limited := feed.RateLimit(); limited != nil {
 		return limited.Error(), false, limited
+	}
+	// These results require user action even when automatic checks are on.
+	if (code == 2 || code == 3 || code == 6 || code == 8) && ctx.Err() == nil {
+		u.mu.Lock()
+		u.view.Target = feed.Version
+		u.mu.Unlock()
 	}
 	switch code {
 	case 4:

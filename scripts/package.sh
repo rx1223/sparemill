@@ -64,7 +64,7 @@ for arch in arm64 x64; do
     native_view=scripts/macos/NativeCoordinator.swift
     if [[ $role == runner ]]; then native_view=scripts/macos/NativeRunner.swift; fi
     xcrun swiftc -O -swift-version 5 -parse-as-library -module-cache-path "$stage/swift-cache" \
-      -D "$native_flag" -target "$macarch-apple-macos14.0" scripts/macos/RunnerMenu.swift scripts/macos/NativePanel.swift "$native_view" \
+      -D "$native_flag" -target "$macarch-apple-macos14.0" scripts/macos/RunnerMenu.swift scripts/macos/NativePanel.swift scripts/macos/DesktopPolicy.swift scripts/macos/UpdateReminder.swift "$native_view" \
       -o "$bundle/Contents/MacOS/sparemill-desktop"
     cp "$stage/$role.icns" "$bundle/Contents/Resources/AppIcon.icns"
     cp "scripts/macos/icons/$role-menu.svg" "$bundle/Contents/Resources/MenuIcon.svg"

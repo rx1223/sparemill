@@ -43,7 +43,8 @@ type runnerPrefs struct {
 	worker.Resources
 	// Remember a consumed invitation for idempotent retries, never the invitation itself.
 	PairingDigest string     `json:",omitempty"`
-	ResumeAt      *time.Time `json:",omitempty"` // Only an explicit timed pause authorizes resuming after relaunch.
+	ResumeAt      *time.Time `json:",omitempty"`
+	ShareAtLogin  bool       `json:",omitempty"` // Native login event only, never a normal launch.
 }
 
 type runnerApp struct {
@@ -68,6 +69,7 @@ type runnerApp struct {
 	updating         bool              // Temporary claim barrier, never saved in runner.json.
 	updateReady      bool              // No further settings changes until restart or cancellation.
 	resumeOnUpdate   bool              // One-shot consent from a verified update handoff.
+	resumeOnLogin    bool              // Queued once per login, never persisted.
 	activeLeases     map[string]string // Qualified lease ID -> team, through VM cleanup.
 	nextTeam         string
 	switchVersion    uint64 // A manual switch wins over an in-flight scheduling turn.
@@ -344,6 +346,9 @@ func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, ad
 	if add || len(teams) == 0 {
 		teams = append(teams, team)
 	} else {
+		if teamAddress(teams[0].CoordinatorURL) != teamAddress(team.CoordinatorURL) {
+			p.ShareAtLogin = false
+		}
 		team.Paused = teams[0].Paused
 		teams[0] = team
 	}
@@ -352,7 +357,7 @@ func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, ad
 	a.mu.Lock()
 	err = a.saveLocked(p)
 	if err == nil {
-		a.resumeOnUpdate = false // Consent never transfers to a new pairing.
+		a.clearResumeLocked() // Consent never transfers to a new pairing.
 	}
 	if err == nil && a.phase == "share" {
 		select {
@@ -578,11 +583,11 @@ func (a *runnerApp) startSharing(ctx context.Context) error {
 	cfg := worker.Config{StateDir: a.dir, Resources: a.currentResources, ResourcesChanged: a.resourcesChanged, Drain: a.drain}
 	if p.ResumeAt != nil {
 		cfg.OnReady = func() error { return a.consumeTimedPause(p.ResumeAt) }
-	} else if a.resumeOnUpdate {
+	} else if a.resumePendingLocked() {
 		cfg.OnReady = func() error {
 			a.mu.Lock()
 			defer a.mu.Unlock()
-			a.resumeOnUpdate = false
+			a.clearResumeLocked()
 			return nil
 		}
 	}
@@ -597,7 +602,7 @@ func (a *runnerApp) startSharing(ctx context.Context) error {
 		})
 		a.mu.Lock()
 		defer a.mu.Unlock()
-		startupFailed := a.phase == "share" && (a.resumeOnUpdate || p.ResumeAt != nil && a.prefs.ResumeAt == p.ResumeAt)
+		startupFailed := a.phase == "share" && (a.resumePendingLocked() || p.ResumeAt != nil && a.prefs.ResumeAt == p.ResumeAt)
 		a.phase, a.drain = "", nil
 		a.changed()
 		a.status = worker.Status{}

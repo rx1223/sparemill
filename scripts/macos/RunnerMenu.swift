@@ -1,6 +1,8 @@
 import AppKit
 import SwiftUI
+import ServiceManagement
 
+@MainActor
 final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let menu = NSMenu()
     private let status = NSMenuItem(title: "SpareMill", action: nil, keyEquivalent: "")
@@ -8,6 +10,10 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var actions: [String: NSMenuItem] = [:]
     private var statusItem: NSStatusItem?
     private var timer: Timer?
+    private var loginPending = false
+    private var notice = UpdateNotice()
+    private let reminder = UpdateReminder()
+    private var reminderTimer: Timer?
     #if SPAREMILL_RUNNER
     private let role = "runner"
     private let activityLine = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -37,6 +43,10 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        let login = DesktopLaunch.isLogin(NSAppleEventManager.shared().currentAppleEvent,
+                                          enabled: SMAppService.mainApp.status == .enabled,
+                                          arguments: CommandLine.arguments)
+        loginPending = login && role == "runner"
         menu.autoenablesItems = false
         menu.delegate = self
         status.isEnabled = false
@@ -49,12 +59,14 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
         configureMainMenu()
         guard launchBridge() else { return }
-        if CommandLine.arguments.contains("--no-browser") { send("status") }
+        if login || CommandLine.arguments.contains("--no-browser") { send("status") }
         else { showPanel() }
         let timer = Timer(timeInterval: 6, repeats: true) { [weak self] _ in
-            guard let self, !self.quitting else { return }
-            if self.panel?.window.isVisible == true { self.model.refresh() }
-            else { self.send("status") }
+            MainActor.assumeIsolated {
+                guard let self, !self.quitting else { return }
+                if self.panel?.window.isVisible == true { self.model.refresh() }
+                else { self.send("status") }
+            }
         }
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
@@ -97,19 +109,20 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 while let newline = buffer.firstIndex(of: 10) {
                     let line = buffer[..<newline]
                     if let state = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] {
-                        RunLoop.main.perform(inModes: [.default, .eventTracking, .modalPanel]) { self.apply(state) }
+                        RunLoop.main.perform(inModes: [.default, .eventTracking, .modalPanel]) { MainActor.assumeIsolated { self.apply(state) } }
                     }
                     buffer.removeSubrange(...newline)
                 }
                 if buffer.count > 8 * 1024 * 1024 { break }
             }
-            RunLoop.main.perform(inModes: [.default, .eventTracking, .modalPanel]) { self.bridgeDidEnd() }
+            RunLoop.main.perform(inModes: [.default, .eventTracking, .modalPanel]) { MainActor.assumeIsolated { self.bridgeDidEnd() } }
         }
         return true
     }
 
     private func bridgeDidEnd() {
         bridgeEnded = true
+        stopReminder()
         timer?.invalidate()
         #if SPAREMILL_RUNNER
         elapsedTimer?.invalidate()
@@ -182,11 +195,19 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         updateActivity()
         #endif
-        if state["update_ready"] as? Bool == true,
-           let command = state["command"] as? String, ["refresh", "status", "update-resume"].contains(command),
-           state["service_version"] as? String == model.version, !quitting, !confirmingQuit,
-           panel?.window.attachedSheet == nil {
-            model.confirmRestartIfIdle(hidden: panel?.window.isVisible != true)
+        let command = state["command"] as? String ?? ""
+        let currentService = !disconnected && state["service_version"] as? String == model.version
+        if loginPending, currentService, ["status", "refresh"].contains(command) {
+            loginPending = false
+            if SMAppService.mainApp.status == .enabled { send("login-start") }
+        }
+        if !currentService || ["update-later", "update-auto", "update-confirm"].contains(command) {
+            notice.receive(nil, manual: false, ready: false, now: 0)
+            stopReminder()
+        } else if ["refresh", "status", "update-resume"].contains(command) {
+            notice.receive(state["update_target"] as? String, manual: state["update_manual"] as? Bool == true,
+                           ready: state["update_ready"] as? Bool == true, now: ProcessInfo.processInfo.systemUptime)
+            refreshReminder()
         }
         if model.busy {
             for key in ["start", "pause", "pause-short", "pause-hour", "pause-tomorrow"] { actions[key]?.isEnabled = false }
@@ -194,6 +215,55 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !model.errorMessage.isEmpty, panel?.window.isVisible != true,
            let command = state["command"] as? String, ["start", "pause"].contains(command) {
             showPanel(.overview)
+        }
+    }
+
+    private func stopReminder() {
+        reminderTimer?.invalidate()
+        reminderTimer = nil
+        reminder.hide()
+    }
+
+    private func refreshReminder() {
+        guard let target = notice.target, !bridgeEnded, !quitting, !model.preparingRestart else {
+            stopReminder()
+            return
+        }
+        let blocked = confirmingQuit || model.busy || model.hasUnsavedEdits || model.showDiscard ||
+            panel?.window.attachedSheet != nil || activeWork != 0
+        switch notice.action(now: ProcessInfo.processInfo.systemUptime, blocked: blocked) {
+        case .hidden:
+            stopReminder()
+        case .confirm:
+            // The service rechecks the drain after AppKit has locked editing.
+            model.confirmRestartIfIdle(hidden: panel?.window.isVisible != true)
+            if model.preparingRestart { stopReminder() }
+        case .remind(let seconds):
+            reminder.show(role: role, chinese: chinese, version: target, busy: activeWork > 0,
+                          seconds: seconds, manual: notice.manual, onUpdate: { [weak self] in
+                guard let self, self.notice.target == target else { return }
+                if self.notice.manual {
+                    self.notice.dismiss()
+                    self.stopReminder()
+                    self.showPanel(.updates)
+                } else {
+                    self.notice.approve()
+                    self.refreshReminder()
+                }
+            }, onLater: { [weak self] in
+                guard let self, self.notice.target == target else { return }
+                if !self.notice.manual { self.send("update-later") }
+                self.notice.dismiss()
+                self.stopReminder()
+            })
+            if seconds == nil {
+                reminderTimer?.invalidate()
+                reminderTimer = nil
+            } else if reminderTimer == nil {
+                let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshReminder() } }
+                RunLoop.main.add(timer, forMode: .common)
+                reminderTimer = timer
+            }
         }
     }
 
@@ -342,7 +412,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         // Update the open menu while AppKit tracks events, without polling the service.
         if elapsedTimer == nil {
-            let tick = Timer(timeInterval: 1, repeats: true) { [weak self] _ in self?.refreshElapsed() }
+            let tick = Timer(timeInterval: 1, repeats: true) { [weak self] _ in MainActor.assumeIsolated { self?.refreshElapsed() } }
             RunLoop.main.add(tick, forMode: .common)
             elapsedTimer = tick
         }
@@ -387,6 +457,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !quitting {
             quitting = true
+            stopReminder()
             send("quit")
         }
         return .terminateLater

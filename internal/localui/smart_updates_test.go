@@ -75,6 +75,11 @@ func TestSmartRestart(t *testing.T) {
 				if !f.drain {
 					t.Fatal("accepted work between staging and the next poll")
 				}
+				for _, cmd := range []string{"refresh", "status"} {
+					if msg := send(cmd); !strings.Contains(msg, `"update_target":"99.1.1"`) || strings.Contains(msg, "update_manual") {
+						t.Fatal("missing staged reminder", msg)
+					}
+				}
 				if start == "busy" {
 					for _, want := range []string{"2", "1"} {
 						msg := send("refresh")
@@ -89,7 +94,7 @@ func TestSmartRestart(t *testing.T) {
 					}
 					page("later")
 					send("update-later")
-					if f.drain || send("update-restart") != "null" {
+					if f.drain || send("update-restart") != "null" || strings.Contains(send("status"), "update_target") {
 						t.Fatal("postponed update blocked new work or exited")
 					}
 					page("resume")
@@ -261,5 +266,29 @@ func TestDraftDefersAutomaticRestartWithoutHoldingJobs(t *testing.T) {
 				t.Fatal("editing cleared explicit postpone")
 			}
 		})
+	}
+}
+
+func TestManualReminderDoesNotDrain(t *testing.T) {
+	f := &upgradeFixture{}
+	u := newDesktopUpdates(context.Background(), "runner", t.TempDir(), func(context.Context, string) (*updatefeed.Feed, error) {
+		return &updatefeed.Feed{Version: "99.1.1", URL: "http://127.0.0.1/runner"}, nil
+	}, func(context.Context, string, updateAction) int { return 3 })
+	defer u.close()
+	u.gate = f
+	updateForm(t, u, "enable")
+	completedCheck(t, u)
+	var m MenuState
+	u.desktopPoll(false, &m)
+	if m.UpdateTarget != "99.1.1" || !m.UpdateManual || m.UpdateReady || f.drain {
+		t.Fatal(m)
+	}
+	if err := u.setAutomatic(false); err != nil {
+		t.Fatal(err)
+	}
+	m = MenuState{}
+	u.desktopPoll(false, &m)
+	if m.UpdateTarget != "" {
+		t.Fatal(m)
 	}
 }

@@ -61,6 +61,7 @@ type runnerSnapshot struct {
 	VMCapacity         *worker.VMCapacity     `json:"vm_capacity,omitempty"`
 	LocalActivity      localui.RunnerActivity `json:"local_activity"`
 	Connections        []runnerConnectionView `json:"connections"`
+	ShareAtLogin       bool                   `json:"share_at_login"`
 	ResumeAt           *time.Time             `json:"resume_at,omitempty"`
 	phase              string                 // Used by the panel to distinguish sharing errors from paused recovery errors.
 	State              string                 `json:"state"`
@@ -169,8 +170,8 @@ func (a *runnerApp) snapshot() runnerSnapshot {
 	}
 	return runnerSnapshot{
 		VMCapacity: capacity, Connections: connections, LocalActivity: p.localActivity(phase, status, time.Now()), MaxRunners: p.Resources.Limit(), WarmPool: p.WarmPool,
-		ResumeAt: p.ResumeAt,
-		phase:    phase, State: state, Activity: runnerActivity(state, status.State), Message: status.Message, MultipassState: multipassState,
+		ResumeAt: p.ResumeAt, ShareAtLogin: p.ShareAtLogin,
+		phase: phase, State: state, Activity: runnerActivity(state, status.State), Message: status.Message, MultipassState: multipassState,
 		Paired: p.Token != "", Name: p.Name, CoordinatorURL: p.CoordinatorURL,
 		ReserveCPU: p.ReserveCPUs, ReserveMemoryMiB: p.ReserveMemoryMiB,
 		OnlyOnAC: p.OnlyOnAC, IdleOnly: p.IdleOnly, Schedule: p.Window.String(), PairingResult: pairResult, CoordinatorState: connection, LastHeartbeat: lastHeartbeat,
