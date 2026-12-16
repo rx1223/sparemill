@@ -42,7 +42,7 @@ func Help(role string, english bool) string {
   pool update --id POOL_ID --name NAME (--device DEVICE_ID ... | --empty)
   pool assign --repo OWNER/REPO --pool POOL_ID|all|none
   pool delete --id POOL_ID
-  configure --repo OWNER/REPO --cpu N --memory 3GiB [--auth app|pat] [--token-stdin] [--default-arch auto|arm64|x64] [--auto-retry-runner-loss=true|false] [--trusted-branches=true|false] [--docker=true|false] [--hosted-fallback=true|false] [--smart-fallback=true|false]
+  configure --repo OWNER/REPO --cpu N --memory 3GiB [--auth app|pat] [--token-stdin] [--default-arch auto|arm64|x64] [--auto-retry-runner-loss=true|false] [--trusted-branches=true|false] [--docker=true|false] [--hosted-fallback=true|false] [--smart-fallback=true|false] [--smart-scheduling=true|false] [--scheduling-min-cpus N]
   queue | devices | revoke --id DEVICE_ID
   invite [--count N | --recipient NAME ...] | invites
   invite-reissue --id INVITE_ID | invite-revoke --id INVITE_ID
@@ -62,10 +62,12 @@ func Help(role string, english bool) string {
 			intro += "\nUse --pem-stdin with a pipe or file redirection (UTF-8, 32 KiB max). The private key grants access to all installations of its App."
 			intro += "\nUse --trusted-branches=true only if you trust everyone with write access. Same-repository PRs into the default branch can run before review. Pushes and manual runs on other branches also need Contents read access."
 			intro += "\nUse --smart-fallback-permissions for a new GitHub App. Smart Fallback needs Commit statuses read/write and Contents read. After --smart-fallback=true, merge smart_fallback_yaml from status --json into the workflow. Routing and hosted tests can consume paid minutes."
+			intro += "\nEnable --smart-scheduling for automatic device selection and sizing of new VMs. The default minimum is --cpu. Lower it only for compatible jobs with --scheduling-min-cpus N (0 resets it). Explicit sizes stay fixed."
 		} else {
 			intro += "\n使用 --pem-stdin 从管道或文件重定向读取 UTF-8 私钥（最大 32 KiB）。私钥可用于此 App 的全部安装。"
 			intro += "\n仅在信任所有有写权限的人时开启 --trusted-branches=true。同仓且目标为默认分支的 PR 在审核前即可运行。其他分支的推送和手动运行还需 Contents 只读权限。"
 			intro += "\n新建 GitHub App 时可加 --smart-fallback-permissions。智能兜底需要 Commit statuses 读写和 Contents 只读权限。使用 --smart-fallback=true 后，将 status --json 中的 smart_fallback_yaml 合并到工作流。路由和托管测试都可能消耗付费分钟。"
+			intro += "\n用 --smart-scheduling 为新任务选择设备和 VM 规格。最低 vCPU 默认跟随 --cpu。仅当任务可用更少的 CPU 运行时，才用 --scheduling-min-cpus N 调低下限（0 表示恢复默认）。明确指定的规格保持不变。"
 		}
 	}
 	if role == "runner" {
@@ -417,7 +419,8 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 		var repo, defaultArch, authMode string
 		var fromStdin bool
 		var onlyOnAC, idleOnly, smartSharing, autoRetry, trustedBranches, docker, hosted, smart bool
-		var maxRunners, warmPool int
+		var smartScheduling bool
+		var maxRunners, warmPool, schedulingMinCPUs int
 		var schedule string
 		if name == "configure" {
 			f.StringVar(&repo, "repo", "", "")
@@ -429,6 +432,8 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 			f.BoolVar(&docker, "docker", false, "")
 			f.BoolVar(&hosted, "hosted-fallback", false, "")
 			f.BoolVar(&smart, "smart-fallback", false, "")
+			f.BoolVar(&smartScheduling, "smart-scheduling", false, "")
+			f.IntVar(&schedulingMinCPUs, "scheduling-min-cpus", 0, "")
 		} else {
 			f.BoolVar(&onlyOnAC, "only-on-ac", false, "")
 			f.BoolVar(&idleOnly, "idle-only", false, "")
@@ -457,6 +462,9 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 			}
 			if repo == "" || *cpu < 1 || mem < 1024 {
 				return op, errors.New("请指定 --repo、至少 1 个 CPU 和 1024MiB 内存")
+			}
+			if schedulingMinCPUs < 0 || schedulingMinCPUs > *cpu {
+				return op, errors.New("智能调度的最低 vCPU 必须介于 0 和仓库默认 vCPU 之间")
 			}
 			op.body = object{"repository": repo, "cpus": *cpu, "memory_mib": mem}
 			if defaultArch != "" {
@@ -488,6 +496,10 @@ func parse(role string, args []string, in io.Reader) (operation, error) {
 				op.body["docker"] = docker
 			case "smart-fallback":
 				op.body["smart_fallback"] = smart
+			case "smart-scheduling":
+				op.body["smart_scheduling"] = smartScheduling
+			case "scheduling-min-cpus":
+				op.body["scheduling_min_cpus"] = schedulingMinCPUs
 			case "hosted-fallback":
 				op.body["hosted_fallback"] = hosted
 			case "smart-sharing":

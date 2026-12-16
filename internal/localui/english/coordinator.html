@@ -360,12 +360,17 @@
 <label>GitHub token<input type="password" name="token" autocomplete="off" {{if .Repo}}placeholder="Leave blank to keep your current token"{{else}}placeholder="Paste the token from GitHub"{{end}}></label>
 </details>
 <details><summary>Default architecture for jobs · {{if eq .DefaultArch "auto"}}Auto Architecture{{else if .DefaultArch}}{{.DefaultArch}}{{else}}Recommend once and save{{end}}</summary>
-<p id="architecture-hint">With Auto Architecture, each <code>runs-on: sparemill</code> job can run on the first available ARM64 or x64 device in the pool that meets its requirements. Choose ARM64 or x64 to wait for that architecture. Explicit labels always take priority.{{if and (not .DefaultArch) .RecommendedArch}} Current recommendation: {{.RecommendedArch}}.{{end}}</p>
+<p id="architecture-hint">With Auto Architecture, each <code>runs-on: sparemill</code> job can run on an available ARM64 or x64 device in the pool that meets its requirements. Choose ARM64 or x64 to wait for that architecture. Explicit labels always take priority.{{if and (not .DefaultArch) .RecommendedArch}} Current recommendation: {{.RecommendedArch}}.{{end}}</p>
 <label>Repository default architecture<select name="defaultArch" aria-describedby="architecture-hint">{{if not .DefaultArch}}<option value="">Recommend once and save from connected devices</option>{{end}}<option value="auto" {{if eq .DefaultArch "auto"}}selected{{end}}>Auto Architecture</option><option value="arm64" {{if eq .DefaultArch "arm64"}}selected{{end}}>ARM64</option><option value="x64" {{if eq .DefaultArch "x64"}}selected{{end}}>x64</option></select></label>
 </details>
-<details><summary>Default resources per job · {{.CPUs}} vCPU / {{.Memory}} MiB</summary>
+<details {{if .SmartScheduling}}open{{end}}><summary>Smart Scheduling and job defaults · {{.CPUs}} vCPU / {{.Memory}} MiB</summary>
+<label><input type="checkbox" name="smartScheduling" {{if .SmartScheduling}}checked{{end}} aria-describedby="scheduling-hint"> Choose a Runner and VM size automatically for new jobs</label>
+<input type="hidden" name="smartScheduling" value="off">
+<p id="scheduling-hint">Coordinator uses queue length and available resources in this pool. Explicit sizes stay fixed. Memory never drops below the default for jobs without a size label.</p>
 <div class="row"><label>vCPUs per job<input name="cpus" type="number" min="1" max="256" value="{{.CPUs}}" required></label>
 <label>Memory per job (MiB)<input name="memory" type="number" min="1024" max="1048576" value="{{.Memory}}" required></label></div>
+<label>Minimum vCPUs for Smart Scheduling<input name="schedulingMinCPUs" type="number" min="0" max="256" value="{{.SchedulingMinCPUs}}" required aria-describedby="scheduling-min-hint"></label>
+<p id="scheduling-min-hint" class="muted">Use 0 to keep the default vCPU count as the minimum. Choose a lower count only if these jobs can run with fewer CPUs.</p>
 </details>
 <button>Verify and save</button></form>
 <script defer src="/coordinator-repository.js"></script>

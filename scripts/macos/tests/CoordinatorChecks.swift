@@ -21,7 +21,24 @@
         precondition(m.preparingRestart && sent.last?.0 == "update-confirm")
         m.receive(["command": "update-confirm", "update_ready": false])
         precondition(!m.busy)
-        m.perform("configure", ["cpus": "2"])
+        let legacy: Record = ["cpus": 2, "memory_mib": 3072]
+        precondition(guestSize(legacy, prefix: "Needs ") == "Needs 2 vCPU · 3 GiB")
+        precondition(guestSize([:], prefix: "Needs ") == "—")
+        var scheduling = RepositoryScheduling(legacy)
+        precondition(!scheduling.enabled && scheduling.minimumCPUs == 0)
+        scheduling.enabled = true
+        precondition(scheduling.minimumSize(legacy) == "2 vCPU · 3 GiB")
+        scheduling.minimumCPUs = 1
+        precondition(scheduling.valid(for: 2) && scheduling.minimumSize(legacy) == "1 vCPU · 3 GiB")
+        var draft = ["cpus": "2"]
+        scheduling.write(to: &draft)
+        m.perform("configure", draft)
+        precondition(sent.last?.1["smart_scheduling"] == "true" && sent.last?.1["scheduling_min_cpus"] == "1")
+        let active = RepositoryScheduling(["smart_scheduling": true, "scheduling_min_cpus": 1])
+        precondition(active.enabled && active.minimumSize(legacy) == "1 vCPU · 3 GiB")
+        let saved = RepositoryScheduling(["smart_scheduling": false, "scheduling_min_cpus": 2])
+        precondition(!saved.enabled && !saved.valid(for: 1) && saved.valid(for: 2))
+        precondition(!RepositoryScheduling(["scheduling_min_cpus": -1]).valid(for: 2))
         m.confirmRestartIfIdle(hidden: false)
         precondition(!m.preparingRestart)
         precondition(sent.last?.1["connection_id"] == "org/repo")
@@ -45,6 +62,6 @@
         precondition(stateName("waiting_for_load", m) == "等待设备负载恢复")
         precondition(stateName("waiting_for_disk", m) == "等待磁盘空间")
         precondition(stateName("different_arch", m) == "架构不匹配")
-        print("Passed coordinator-only simulated navigation, stale target, scope, URL and translation checks")
+        print("Passed coordinator-only simulated scheduling, navigation, stale target, scope, URL and translation checks")
     }
 }

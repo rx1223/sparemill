@@ -389,7 +389,7 @@ runs-on: sparemill
 
 ### Choose which devices can run a job
 
-In Coordinator, open **Repositories → Job defaults → Architecture**, choose **Auto Architecture**, then **Verify and Save**. With Auto enabled, the first eligible ARM64 or x64 device in the repository’s pool to request work can run `sparemill`. A size-only label such as `sparemill-4cpu-8gib` works the same way. An explicit architecture always takes priority, even if the job has to wait.
+In Coordinator, open **Repositories → Job defaults → Architecture**, choose **Auto Architecture**, then **Verify and Save**. With Auto enabled, any eligible ARM64 or x64 device in the repository’s pool can run `sparemill`. A size-only label such as `sparemill-4cpu-8gib` works the same way. An explicit architecture always takes priority, even if the job has to wait.
 
 Use Auto when your tools, Actions and container images support both architectures. Include `${{ runner.arch }}` in cache keys for native binaries. Existing repositories keep their settings. The default recommendation still selects and remembers one architecture.
 
@@ -402,7 +402,19 @@ For the CLI, add `--default-arch auto`, `--default-arch arm64` or `--default-arc
 | 4 vCPUs and 8 GiB using the repository’s architecture setting | `sparemill-4cpu-8gib` |
 | 4 vCPUs and 8 GiB on ARM64 | `sparemill-arm64-4cpu-8gib` |
 
-The VM size comes from the repository settings unless the label includes a size. One device must have the requested CPU and memory after the employee’s reservations. The job waits until a matching device has enough capacity. The original `local-ci-arm64` and `local-ci-x64` labels still select their respective architectures. By default, only same-repository `push` and `workflow_dispatch` events on the default branch can request a VM.
+By default the VM size comes from the repository settings unless the label includes a size. One device must have the requested CPU and memory after the employee’s reservations. The job waits until a matching device has enough capacity. The original `local-ci-arm64` and `local-ci-x64` labels still select their respective architectures. By default, only same-repository `push` and `workflow_dispatch` events on the default branch can request a VM.
+
+### Smart Scheduling
+
+In Coordinator v0.23.0, open **Repositories → Job defaults → Smart Scheduling**, then **Verify and Save**. This is optional for each repository. Keep using `runs-on: sparemill` or your existing [Smart Fallback](#smart-fallback) route. Scheduling alone does not enable GitHub Hosted.
+
+Runner reports how much CPU and memory it can offer now, including any reductions from [Smart Sharing](#smart-sharing). Coordinator plans new VMs across eligible devices, accounts for parallel slots and reserves 512 MiB per VM for virtualization. It favors jobs with fewer matching devices. A small queue can use more per job. A busy queue shares the available resources. Running VMs keep their size.
+
+- The repository defaults are the minimums. For jobs that can tolerate fewer CPUs, lower **Minimum vCPUs per VM**. Memory never goes below the configured amount. A size label such as `sparemill-4cpu-8gib` is always exact.
+- Automatic increases stop at 3× the default vCPUs or 8 vCPUs, whichever comes first. Boosted VMs can get up to 2 GiB per vCPU, capped at 12 GiB. Higher configured defaults are preserved. Extra CPUs may have little effect on serial work.
+- With two devices offering 6 vCPUs, 32 GiB and four slots each, two jobs can each get 6 vCPUs and 12 GiB. With eight jobs and a minimum of 2 vCPUs, six fit. Allowing 1 vCPU can fit all eight at 2, 2, 1 and 1 vCPU per device. These are simulated allocations. Hosted usage also depends on VMs becoming ready before the route closes.
+
+For the CLI, add `--smart-scheduling=true` to `configure`. Use `--scheduling-min-cpus 1` only if appropriate for all unsized jobs in the repository. Set it to `0` to follow the repository CPU default. Run `go test -v ./internal/coordinator -run TestSmartSchedulingSimulation` to repeat the two-device simulation.
 
 ### Trusted branches and pull requests
 

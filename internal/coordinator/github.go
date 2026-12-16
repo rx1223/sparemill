@@ -464,7 +464,7 @@ func (c *Coordinator) queueJob(run workflowRun, job githubWorkflowJob, defaultAr
 	}
 	var cpus, memory int
 	if pool.Key != "" {
-		cpus, memory = pool.resources(c.settings.CPUs, c.settings.MemoryMiB)
+		cpus, memory = pool.resources(c.settings.MinimumCPUs(), c.settings.MemoryMiB)
 	}
 	return QueueJob{
 		ID: job.ID, RunID: run.ID, WorkflowID: run.WorkflowID, Name: job.Name, Workflow: run.Name, Arch: arch, Branch: run.HeadBranch, Event: run.Event,

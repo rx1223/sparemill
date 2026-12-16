@@ -1,6 +1,7 @@
 package localui
 
 var coordinatorEnglish = map[string]string{
+	"智能调度的最低 vCPU 必须介于 0 和仓库默认 vCPU 之间": "Choose a Smart Scheduling CPU minimum from 0 to the repository's default vCPU count.",
 	"等待设备负载恢复":   "Waiting for device load to recover",
 	"CPU 负载较高":   "CPU load is high",
 	"内存压力较大":     "Memory pressure",

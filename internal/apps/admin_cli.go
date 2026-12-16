@@ -196,6 +196,7 @@ func (c *control) statusWithRevision() (map[string]any, string) {
 	trusted := c.settings.TrustedBranches
 	docker := c.settings.Docker
 	smart := c.settings.SmartFallback
+	scheduling, minimum := c.settings.SmartScheduling, c.settings.SchedulingMinCPUs
 	hosted := coordinator.HostedStatus{RunsOn: coordinator.HostedRunsOn}
 	if c.engine != nil {
 		hosted = c.engine.HostedStatus()
@@ -220,6 +221,7 @@ func (c *control) statusWithRevision() (map[string]any, string) {
 		"connection_id": repo, "connections": connections,
 		"github_connections": accounts, "pools": pools, "github_setup": setup, "keychain_available": appsecret.KeychainAvailable(),
 		"auth_mode": mode, "app_slug": slug, "has_pat": hasPAT, "configured": configured, "repository": repo, "default_arch": arch, "cpus": cpus, "memory_mib": mem,
+		"smart_scheduling": scheduling, "scheduling_min_cpus": minimum,
 		"auto_retry_runner_loss": retry, "trusted_branches": trusted, "docker": docker, "smart_fallback": smart, "smart_fallback_yaml": smartWorkflow(trusted, false), "smart_fallback_matrix_yaml": smartWorkflow(trusted, true),
 		"hosted_fallback": hosted.Enabled, "hosted": hosted, "active_leases": active, "device_count": len(c.reg.List()),
 	}, revision
@@ -242,7 +244,7 @@ func (c *control) cliQueue(ctx context.Context, w http.ResponseWriter) {
 		return
 	}
 	policy := c.assignedPool()
-	writeCLIJSON(w, http.StatusOK, policy.queueReport(snap, policy.eligible(c.reg.Snapshots(time.Now())), c.settings.CPUs, c.settings.MemoryMiB, "zh-CN"))
+	writeCLIJSON(w, http.StatusOK, policy.queueReport(snap, policy.eligible(c.reg.Snapshots(time.Now())), c.settings.MinimumCPUs(), c.settings.MemoryMiB, "zh-CN"))
 }
 func (p runnerPool) queueReport(snap coordinator.QueueSnapshot, hosts []deviceapi.DeviceSnapshot, cpus, mem int, lang string) map[string]any {
 	jobs := make([]map[string]any, 0, len(snap.Jobs))

@@ -108,7 +108,11 @@ func (c *control) ClaimOffer(ctx context.Context, device string, offer protocol.
 	if c.engine == nil {
 		return nil, errors.New("尚未配置 GitHub")
 	}
-	lease, err := c.engine.ClaimOffer(ctx, device, offer)
+	var observe func() coordinator.Fleet
+	if c.settings.SmartScheduling && c.reg != nil {
+		observe = func() coordinator.Fleet { return c.schedulingFleet(device, offer) }
+	}
+	lease, err := c.engine.ClaimWithFleet(ctx, device, offer, observe)
 	c.record(err)
 	return lease, err
 }
@@ -156,12 +160,14 @@ func (c *control) startMaintain() {
 	}(c.engine, c.done)
 }
 
-// Omitted flags preserve this repository's policy when an older client saves
-// other settings. A newly connected repository starts with these flags off.
+// Omitted options preserve this repository's policy when an older client
+// saves other settings. New repositories use the zero-value defaults.
 type repositoryOptions struct {
 	Docker              *bool `json:"docker"`
 	HostedFallback      *bool `json:"hosted_fallback"`
 	SmartFallback       *bool `json:"smart_fallback"`
+	SmartScheduling     *bool `json:"smart_scheduling"`
+	SchedulingMinCPUs   *int  `json:"scheduling_min_cpus"`
 	AutoRetryRunnerLoss *bool `json:"auto_retry_runner_loss"`
 	TrustedBranches     *bool `json:"trusted_branches"`
 }
@@ -176,6 +182,12 @@ func (options *repositoryOptions) update(s *coordinator.Settings) {
 	if options.SmartFallback != nil {
 		s.SmartFallback = *options.SmartFallback
 	}
+	if options.SmartScheduling != nil {
+		s.SmartScheduling = *options.SmartScheduling
+	}
+	if options.SchedulingMinCPUs != nil {
+		s.SchedulingMinCPUs = *options.SchedulingMinCPUs
+	}
 	if options.HostedFallback != nil {
 		s.HostedFallback = *options.HostedFallback
 	}
@@ -185,6 +197,14 @@ func (options *repositoryOptions) update(s *coordinator.Settings) {
 	if options.TrustedBranches != nil {
 		s.TrustedBranches = *options.TrustedBranches
 	}
+}
+
+func parseSchedulingMinimum(raw string) (*int, error) {
+	minimum, err := strconv.Atoi(raw)
+	if err != nil {
+		return nil, errors.New("智能调度的最低 vCPU 必须介于 0 和仓库默认 vCPU 之间")
+	}
+	return &minimum, nil
 }
 
 func (c *control) apply(s coordinator.Settings, persist bool, options *repositoryOptions) error {
@@ -203,6 +223,7 @@ func (c *control) applyLocked(s coordinator.Settings, persist bool, options *rep
 		s.AutoRetryRunnerLoss = c.settings.AutoRetryRunnerLoss
 		s.TrustedBranches = c.settings.TrustedBranches
 		s.SmartFallback = c.settings.SmartFallback
+		s.SmartScheduling, s.SchedulingMinCPUs = c.settings.SmartScheduling, c.settings.SchedulingMinCPUs
 		s.Docker, s.HostedFallback = c.settings.Docker, c.settings.HostedFallback
 		options.update(&s)
 	}
@@ -258,7 +279,7 @@ func (c *control) applyLocked(s coordinator.Settings, persist bool, options *rep
 	}
 	learnedArch := false
 	if s.DefaultArch == "" {
-		s.DefaultArch = preferredArch(c.eligibleDevices(time.Now()), s.CPUs, s.MemoryMiB, s.Docker)
+		s.DefaultArch = preferredArch(c.eligibleDevices(time.Now()), s.MinimumCPUs(), s.MemoryMiB, s.Docker)
 		learnedArch = s.DefaultArch != ""
 	}
 	next, err := coordinator.NewWithKeyDir(s, c.dir, c.keyDir())
@@ -426,7 +447,13 @@ func (c *control) panel(w http.ResponseWriter, r *http.Request) {
 			draftOptions.Docker = checkbox("docker")
 			draftOptions.HostedFallback = checkbox("hostedFallback")
 			draftOptions.SmartFallback = checkbox("smartFallback")
-			err = c.apply(coordinator.Settings{Repository: draftRepo, AuthMode: r.PostForm.Get("auth_mode"), GitHubToken: strings.TrimSpace(r.PostForm.Get("token")), CPUs: draftCPU, MemoryMiB: draftMemory, DefaultArch: draftArch}, true, &draftOptions)
+			draftOptions.SmartScheduling = checkbox("smartScheduling")
+			if r.PostForm.Has("schedulingMinCPUs") {
+				draftOptions.SchedulingMinCPUs, err = parseSchedulingMinimum(r.PostForm.Get("schedulingMinCPUs"))
+			}
+			if err == nil {
+				err = c.apply(coordinator.Settings{Repository: draftRepo, AuthMode: r.PostForm.Get("auth_mode"), GitHubToken: strings.TrimSpace(r.PostForm.Get("token")), CPUs: draftCPU, MemoryMiB: draftMemory, DefaultArch: draftArch}, true, &draftOptions)
+			}
 		}
 		settingsError = err != nil
 		if !settingsError {
@@ -568,6 +595,8 @@ func (c *control) panel(w http.ResponseWriter, r *http.Request) {
 		AutoRetryRunnerLoss                   bool
 		TrustedBranches                       bool
 		Docker, HostedFallback, SmartFallback bool
+		SmartScheduling                       bool
+		SchedulingMinCPUs                     int
 		SmartExample, SmartMatrix             string
 		Hosted                                coordinator.HostedStatus
 		CacheRecipes                          []coordinator.CacheRecipe
@@ -584,8 +613,9 @@ func (c *control) panel(w http.ResponseWriter, r *http.Request) {
 		GitHubConnections: accounts, Pools: pools, GitHubSetup: githubSetup, Connections: connections, App: setupView, AuthMode: s.AuthMode, HasPAT: s.GitHubToken != "", HasApp: s.GitHubApp != nil, Repo: s.Repository, Message: msg, Invite: invite, InviteArch: archHint, Issued: issued, Invitations: c.reg.Invitations(), Recent: last, Address: address, Invitation: invitation, LocalInvitation: isLocalInviteAddress(strings.SplitN(invitation, " ", 2)[0]),
 		FormRepo: formRepo, RepositoryPattern: repositoryInputPattern, SettingsError: settingsError,
 		AutoRetryRunnerLoss: s.AutoRetryRunnerLoss, TrustedBranches: s.TrustedBranches, Docker: s.Docker, HostedFallback: s.HostedFallback, Hosted: hosted,
+		SmartScheduling: s.SmartScheduling, SchedulingMinCPUs: s.SchedulingMinCPUs,
 		SmartFallback: s.SmartFallback, SmartExample: smartWorkflow(s.TrustedBranches, false), SmartMatrix: smartWorkflow(s.TrustedBranches, true), CacheRecipes: coordinator.CacheRecipes(),
-		DefaultArch: s.DefaultArch, RecommendedArch: preferredArch(c.eligibleDevices(time.Now()), s.CPUs, s.MemoryMiB, s.Docker),
+		DefaultArch: s.DefaultArch, RecommendedArch: preferredArch(c.eligibleDevices(time.Now()), s.MinimumCPUs(), s.MemoryMiB, s.Docker),
 		Err: err, CPUs: s.CPUs, Memory: s.MemoryMiB, Devices: c.reg.List(),
 	})
 }

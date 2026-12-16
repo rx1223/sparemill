@@ -128,6 +128,6 @@ func Remaining(logical, total, available int, cfg Resources, occupied Status) (i
 		return 0, 0
 	}
 	cpu := max(0, logical-cfg.ReserveCPUs) - occupied.AllocatedCPUs
-	memory := max(0, min(total-cfg.ReserveMemoryMiB, available)) - occupied.AllocatedMemoryMiB - (occupied.ActiveVMs+1)*512
+	memory := max(0, min(total-cfg.ReserveMemoryMiB, available)) - occupied.AllocatedMemoryMiB - (occupied.ActiveVMs+1)*protocol.VMOverheadMiB
 	return max(0, cpu), max(0, memory)
 }

@@ -53,7 +53,7 @@ func (c *Coordinator) hostedTarget(devices []deviceapi.DeviceSnapshot) string {
 		return "local"
 	}
 	for _, d := range devices {
-		if d.State != "available" || !d.CapacityKnown || d.CPUs < c.settings.CPUs || d.MemoryMiB < c.settings.MemoryMiB || (c.settings.Docker && !d.Docker) {
+		if d.State != "available" || !d.CapacityKnown || d.CPUs < c.settings.MinimumCPUs() || d.MemoryMiB < c.settings.MemoryMiB || (c.settings.Docker && !d.Docker) {
 			continue
 		}
 		if MatchesArch(arch, d.Arch) {

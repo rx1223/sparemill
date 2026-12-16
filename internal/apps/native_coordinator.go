@@ -114,7 +114,7 @@ func nativeReadiness(eligible []deviceapi.DeviceSnapshot, s coordinator.Settings
 			blockers[d.ID] = "different_arch"
 		case s.Docker && !d.Docker:
 			blockers[d.ID] = "docker_required"
-		case !canAcceptVM(d, s.DefaultArch, s.CPUs, s.MemoryMiB, s.Docker):
+		case !canAcceptVM(d, s.DefaultArch, s.MinimumCPUs(), s.MemoryMiB, s.Docker):
 			blockers[d.ID] = "insufficient_resources"
 		}
 	}
@@ -124,9 +124,9 @@ func nativeReadiness(eligible []deviceapi.DeviceSnapshot, s coordinator.Settings
 // Include only the nonsecret repository settings sent by the native editor.
 // Heartbeats, queue activity and changes to other repositories are unrelated.
 func nativeSettingsRevision(s coordinator.Settings) string {
-	return fmt.Sprintf("%q/%q/%q/%d/%d/%t/%t/%t/%t/%t",
+	return fmt.Sprintf("%q/%q/%q/%d/%d/%t/%t/%t/%t/%t/%t/%d",
 		s.Repository, s.AuthMode, s.DefaultArch, s.CPUs, s.MemoryMiB,
-		s.AutoRetryRunnerLoss, s.TrustedBranches, s.Docker, s.HostedFallback, s.SmartFallback)
+		s.AutoRetryRunnerLoss, s.TrustedBranches, s.Docker, s.HostedFallback, s.SmartFallback, s.SmartScheduling, s.SchedulingMinCPUs)
 }
 
 func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
@@ -147,7 +147,7 @@ func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
 	devices := c.reg.Snapshots(time.Now())
 	policy := c.assignedPool()
 	eligible := policy.eligible(devices)
-	status["recommended_arch"] = preferredArch(eligible, settings.CPUs, settings.MemoryMiB, settings.Docker)
+	status["recommended_arch"] = preferredArch(eligible, settings.MinimumCPUs(), settings.MemoryMiB, settings.Docker)
 	c.mu.RLock()
 	setup := c.setupStatusLocked()
 	c.mu.RUnlock()
@@ -177,7 +177,7 @@ func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
 			return status, data
 		}
 		snap, err := c.observeNative(c.ctx, engine, false)
-		queue := policy.queueReport(snap, eligible, settings.CPUs, settings.MemoryMiB, lang)
+		queue := policy.queueReport(snap, eligible, settings.MinimumCPUs(), settings.MemoryMiB, lang)
 		if err != nil {
 			queue["warning"] = nativeText(lang, err.Error())
 		}
@@ -228,7 +228,17 @@ func (c *control) DesktopAction(ctx context.Context, action string, f map[string
 		if e != nil {
 			return nil, e
 		}
-		options := &repositoryOptions{AutoRetryRunnerLoss: retry, TrustedBranches: trusted, Docker: docker, HostedFallback: hosted, SmartFallback: smart}
+		scheduling, e := nativeBool(f, "smart_scheduling")
+		if e != nil {
+			return nil, e
+		}
+		options := &repositoryOptions{AutoRetryRunnerLoss: retry, TrustedBranches: trusted, Docker: docker, HostedFallback: hosted, SmartFallback: smart, SmartScheduling: scheduling}
+		if raw, ok := f["scheduling_min_cpus"]; ok {
+			options.SchedulingMinCPUs, e = parseSchedulingMinimum(raw)
+			if e != nil {
+				return nil, e
+			}
+		}
 		// Older windows omit the revision. Compare the editor's original
 		// snapshot and apply under one lock so a concurrent CLI edit cannot
 		// silently restore an old branch policy (or other repository setting).

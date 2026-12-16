@@ -35,14 +35,38 @@ private func deviceCapacity(_ record: Record, _ model: NativePanelModel) -> Stri
                    "当前可用 \(available)   ·   智能共享上限 \(limit)")
 }
 
-private func guestSize(_ record: Record) -> String {
+private func guestSize(_ record: Record, prefix: String = "") -> String {
     guard let cpu = record["cpus"] as? Int, cpu > 0,
           let mib = record["memory_mib"] as? Int, mib > 0 else { return "—" }
-    return capacityText(cpu, mib)
+    return prefix + capacityText(cpu, mib)
 }
 
 private func capacityText(_ cpu: Int, _ mib: Int) -> String {
     mib % 1024 == 0 ? "\(cpu) vCPU · \(mib / 1024) GiB" : "\(cpu) vCPU · \(mib) MiB"
+}
+
+private struct RepositoryScheduling {
+    var enabled: Bool
+    var minimumCPUs: Int
+
+    init(_ record: Record = [:]) {
+        enabled = record.flag("smart_scheduling")
+        minimumCPUs = record["scheduling_min_cpus"] as? Int ?? 0
+    }
+
+    func write(to fields: inout [String: String]) {
+        fields["smart_scheduling"] = String(enabled)
+        fields["scheduling_min_cpus"] = String(minimumCPUs)
+    }
+
+    func valid(for cpus: Int) -> Bool {
+        minimumCPUs >= 0 && minimumCPUs <= cpus
+    }
+
+    func minimumSize(_ record: Record) -> String {
+        guard enabled, minimumCPUs > 0, let memory = record["memory_mib"] as? Int else { return guestSize(record) }
+        return capacityText(minimumCPUs, memory)
+    }
 }
 
 private func localDate(_ text: String) -> String {
@@ -114,7 +138,7 @@ private func stateName(_ key: String, _ model: NativePanelModel) -> String {
         "pending_arch": ("Waiting for an architecture", "等待确定架构"),
         "different_arch": ("Different architecture", "架构不匹配"),
         "docker_required": ("Update Runner for Docker", "请更新 Runner 以支持 Docker"),
-        "insufficient_resources": ("Below the default CPU or memory", "不足默认 CPU 或内存要求"),
+        "insufficient_resources": ("Not enough CPU or memory", "CPU 或内存不足"),
         "waiting_for_disk": ("Waiting for disk space", "等待磁盘空间"),
         "waiting_for_load": ("Waiting for device load to recover", "等待设备负载恢复"),
         "pending": ("Pending", "待加入"), "used": ("Used", "已使用"), "revoked": ("Revoked", "已撤销"),
@@ -210,7 +234,7 @@ private struct CoordinatorOverview: View {
             Button(model.t("Add devices to this pool…", "向此设备池添加成员…")) { model.navigate(.pools) }
         } else {
             let ready = readiness.value("ready")
-            LabeledContent(model.t("Ready for job defaults", "满足默认任务规格的设备")) {
+            LabeledContent(model.status.flag("smart_scheduling") ? model.t("Ready at minimum size", "满足最低规格的设备") : model.t("Ready for job defaults", "满足默认任务规格的设备")) {
                 Button(ready + " / " + readiness.value("members") + model.t(" devices", " 台设备")) {
                     model.navigate(.devices)
                 }
@@ -235,7 +259,17 @@ private struct CoordinatorOverview: View {
                     LabeledContent(model.t("Connected repository", "已连接仓库")) {
                         GitHubLink(title: model.status.value("repository"), destination: "https://github.com/" + model.status.value("repository"))
                     }
-                    LabeledContent(model.t("Default runner", "默认 Runner"), value: [jobArchitecture(model.status.value("default_arch"), model), guestSize(model.status)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    let scheduling = RepositoryScheduling(model.status)
+                    let arch = jobArchitecture(model.status.value("default_arch"), model)
+                    if scheduling.enabled {
+                        LabeledContent(model.t("Smart Scheduling", "智能调度")) {
+                            Button([arch, model.t("Minimum ", "最低规格 ") + scheduling.minimumSize(model.status)].filter { !$0.isEmpty }.joined(separator: " · ")) {
+                                model.navigate(.repository)
+                            }
+                        }
+                    } else {
+                        LabeledContent(model.t("Default runner", "默认 Runner"), value: [arch, guestSize(model.status)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    }
                     LabeledContent(model.t("Branch policy", "分支策略")) {
                         Button(model.status.flag("trusted_branches") ? model.t("Trusted branches and PRs", "可信分支和 PR") : model.t("Default branch only", "仅默认分支")) {
                             model.navigate(.repository)
@@ -286,7 +320,7 @@ private struct CoordinatorOverview: View {
                     ForEach(pending) { row in
                         VStack(alignment: .leading, spacing: 4) {
                             GitHubLink(title: row.record.value("name"), destination: row.record.value("url"))
-                            Text([row.record.value("workflow"), jobArchitecture(row.record.value("arch"), model), guestSize(row.record)].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            Text([row.record.value("workflow"), jobArchitecture(row.record.value("arch"), model), guestSize(row.record, prefix: model.t("Needs ", "需要 "))].filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             Text([row.record.value("branch"), row.record.value("event"), localDate(row.record.value("created_at"))]
                                 .filter { !$0.isEmpty }.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
                             Text(row.record.value("reason")).textSelection(.enabled)
@@ -2182,6 +2216,7 @@ private struct CoordinatorRepository: View {
     @State private var trustedBranches = false
     @State private var hosted = false
     @State private var smartFallback = false
+    @State private var scheduling = RepositoryScheduling()
     @State private var docker = false
     @State private var workflowRead = false
     @State private var showGuide = false
@@ -2241,6 +2276,7 @@ private struct CoordinatorRepository: View {
                       "auth_mode":authMode]
         // Keep the version that populated this draft, even if the next
         // refresh arrives while the user is editing. Older services omit it.
+        scheduling.write(to: &fields)
         fields["revision"] = baseline["revision"]
         return fields
     }
@@ -2251,6 +2287,7 @@ private struct CoordinatorRepository: View {
                 "auto_retry_runner_loss":String(source.flag("auto_retry_runner_loss")),
                 "hosted_fallback":String(source.flag("hosted_fallback")), "smart_fallback":String(source.flag("smart_fallback")),
                 "docker":String(source.flag("docker")), "auth_mode":source.value("auth_mode") == "app" ? "app" : "pat"]
+        RepositoryScheduling(source).write(to: &fields)
         fields["revision"] = source["configuration_revision"] as? String
         return fields
     }
@@ -2269,6 +2306,9 @@ private struct CoordinatorRepository: View {
         }
         if !(1...256).contains(cpus) || !(1024...1048576).contains(memory) {
             return model.t("Use 1–256 CPUs and 1,024–1,048,576 MiB.", "CPU 范围为 1–256，内存范围为 1,024–1,048,576 MiB。")
+        }
+        if !scheduling.valid(for: cpus) {
+            return model.t("Choose a minimum at or below the default vCPU count.", "请选择不高于默认 vCPU 数的下限。")
         }
         if hosted && (arch.isEmpty || cpus > 2 || memory > 8192) {
             return model.t("Variable fallback needs an architecture and at most 2 CPUs and 8 GiB.",
@@ -2393,6 +2433,30 @@ private struct CoordinatorRepository: View {
         }
     }
 
+    @ViewBuilder private var schedulingOptions: some View {
+        Toggle(model.t("Smart Scheduling", "智能调度"), isOn: $scheduling.enabled)
+        if scheduling.enabled {
+            Text(model.t("Coordinator chooses a device based on the queue and available resources. Jobs without a size label can use extra CPU and memory. The memory setting above is their minimum.",
+                         "管理端根据排队任务数和设备可用资源选择设备。未指定规格的任务可分到更多 CPU 和内存，内存不会低于上面的设定值。"))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        if scheduling.enabled || !scheduling.valid(for: cpus) {
+            Picker(model.t("Minimum vCPUs per VM", "每台虚拟机最低 vCPU 数"), selection: $scheduling.minimumCPUs) {
+                Text(model.t("Use job default (\(cpus) vCPU)", "使用任务默认值（\(cpus) vCPU）")).tag(0)
+                // Keep an edited floor visible until the admin resolves a smaller CPU default.
+                if !scheduling.valid(for: cpus) {
+                    Text("\(scheduling.minimumCPUs) vCPU").tag(scheduling.minimumCPUs).disabled(true)
+                }
+                ForEach(1...max(1, min(cpus, 256)), id: \.self) { count in
+                    Text("\(count) vCPU").tag(count)
+                }
+            }
+            Text(model.t("Lower the minimum only if your jobs can use fewer CPUs. More jobs can run locally at once, but each may take longer.",
+                         "只有任务支持更少 CPU 时才建议降低下限。这样能让更多任务同时在本地运行，但单个任务可能更慢。"))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
     @ViewBuilder private var jobDefaults: some View {
         Section(model.t("Branch policy", "分支策略")) {
             Toggle(model.t("Include trusted branches and pull requests from this repository", "允许本仓库的可信分支和 PR"), isOn: $trustedBranches)
@@ -2413,12 +2477,12 @@ private struct CoordinatorRepository: View {
                 Text("ARM64").tag("arm64"); Text("x64").tag("x64")
             }
             if arch == "auto" {
-                Text(model.t("Each job uses the first available ARM64 or x64 device in this pool that meets its requirements. Use sparemill-arm64 or sparemill-x64 to require one architecture.",
-                             "池内满足要求的 ARM64 或 x64 设备，哪台先空闲就用哪台。任务需要固定架构时，请使用 sparemill-arm64 或 sparemill-x64。"))
+                Text(model.t("Jobs can use any available ARM64 or x64 device in this pool that meets their requirements. Use sparemill-arm64 or sparemill-x64 to require one architecture.",
+                             "任务可使用池内满足要求且有空闲资源的 ARM64 或 x64 设备。任务需要固定架构时，请使用 sparemill-arm64 或 sparemill-x64。"))
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             HStack {
-                Text(model.t("Virtual CPUs", "虚拟 CPU")); Spacer()
+                Text(model.t("Default vCPUs", "默认 vCPU 数")); Spacer()
                 TextField("vCPU", value: $cpus, format: .number.grouping(.never)).frame(width: 68)
                 Stepper("vCPU", value: $cpus, in: 1...256).labelsHidden()
             }
@@ -2432,8 +2496,9 @@ private struct CoordinatorRepository: View {
                     }
                 }.fixedSize()
             }
+            schedulingOptions
             Toggle(model.t("Retry once on another device after a runner disconnects", "设备中途掉线时在其他设备重新运行一次"), isOn: $retry)
-            Text(model.t("Use runs-on: sparemill for these defaults. Request a specific size with sparemill-4cpu-8gib.", "普通任务使用 runs-on: sparemill。如需指定规格，可填写 sparemill-4cpu-8gib。")).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            Text(model.t("Use runs-on: sparemill for these defaults. A size label such as sparemill-4cpu-8gib always uses its exact size.", "普通任务使用 runs-on: sparemill。指定规格的标签（如 sparemill-4cpu-8gib）始终按指定规格运行。")).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
         if configured {
             WorkflowOptions(model: model, hosted: $hosted, smart: $smartFallback, trustedBranches: trustedBranches, docker: $docker)
@@ -2459,6 +2524,7 @@ private struct CoordinatorRepository: View {
         trustedBranches = data.flag("trusted_branches")
         hosted = data.flag("hosted_fallback")
         smartFallback = data.flag("smart_fallback")
+        scheduling = RepositoryScheduling(data)
         docker = data.flag("docker")
         baseline = saved
         model.repositoryEdited = false

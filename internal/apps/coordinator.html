@@ -360,12 +360,17 @@
 <label>GitHub 令牌<input type="password" name="token" autocomplete="off" {{if .Repo}}placeholder="留空保留现有令牌"{{else}}placeholder="粘贴刚刚复制的令牌"{{end}}></label>
 </details>
 <details><summary>普通任务的默认架构 · {{if eq .DefaultArch "auto"}}自动选择架构{{else if .DefaultArch}}{{.DefaultArch}}{{else}}推荐一次并保存{{end}}</summary>
-<p id="architecture-hint">开启自动选择架构后，<code>runs-on: sparemill</code> 会使用池内第一台满足要求的空闲 ARM64 或 x64 设备。选定 ARM64 或 x64 后，任务会等待对应架构的设备。工作流中明确指定的架构始终优先。{{if and (not .DefaultArch) .RecommendedArch}}当前推荐 {{.RecommendedArch}}。{{end}}</p>
+<p id="architecture-hint">开启自动选择架构后，<code>runs-on: sparemill</code> 可在池内满足要求的空闲 ARM64 或 x64 设备上运行。选定 ARM64 或 x64 后，任务会等待对应架构的设备。工作流中明确指定的架构始终优先。{{if and (not .DefaultArch) .RecommendedArch}}当前推荐 {{.RecommendedArch}}。{{end}}</p>
 <label>仓库默认架构<select name="defaultArch" aria-describedby="architecture-hint">{{if not .DefaultArch}}<option value="">根据设备推荐一次并保存</option>{{end}}<option value="auto" {{if eq .DefaultArch "auto"}}selected{{end}}>自动选择架构</option><option value="arm64" {{if eq .DefaultArch "arm64"}}selected{{end}}>ARM64</option><option value="x64" {{if eq .DefaultArch "x64"}}selected{{end}}>x64</option></select></label>
 </details>
-<details><summary>每个任务的资源 · {{.CPUs}} vCPU / {{.Memory}} MiB</summary>
+<details {{if .SmartScheduling}}open{{end}}><summary>智能调度与默认规格 · {{.CPUs}} vCPU / {{.Memory}} MiB</summary>
+<label><input type="checkbox" name="smartScheduling" {{if .SmartScheduling}}checked{{end}} aria-describedby="scheduling-hint"> 自动为新任务选择设备和 VM 规格</label>
+<input type="hidden" name="smartScheduling" value="off">
+<p id="scheduling-hint">Coordinator 会根据队列长度和当前设备池的可用资源调度。已指定的规格保持不变。未指定规格的任务至少获得默认内存。</p>
 <div class="row"><label>每个任务的 vCPU<input name="cpus" type="number" min="1" max="256" value="{{.CPUs}}" required></label>
 <label>每个任务的内存（MiB）<input name="memory" type="number" min="1024" max="1048576" value="{{.Memory}}" required></label></div>
+<label>智能调度最低 vCPU<input name="schedulingMinCPUs" type="number" min="0" max="256" value="{{.SchedulingMinCPUs}}" required aria-describedby="scheduling-min-hint"></label>
+<p id="scheduling-min-hint" class="muted">填 0 时以仓库默认 vCPU 为下限。只有在任务能用更少 CPU 运行时，才指定更低的值。</p>
 </details>
 <button>验证并保存配置</button></form>
 <script defer src="/coordinator-repository.js"></script>

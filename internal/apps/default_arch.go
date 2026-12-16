@@ -68,7 +68,7 @@ func (c *control) DeviceReported() error {
 		defer c.hub.poolGate.RUnlock()
 	}
 	s := c.settings
-	s.DefaultArch = preferredArch(c.eligibleDevices(time.Now()), s.CPUs, s.MemoryMiB, s.Docker)
+	s.DefaultArch = preferredArch(c.eligibleDevices(time.Now()), s.MinimumCPUs(), s.MemoryMiB, s.Docker)
 	if s.DefaultArch == "" {
 		return nil
 	}

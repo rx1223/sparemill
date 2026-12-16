@@ -15,6 +15,7 @@ type Lease struct {
 // Keep the default Coordinator lease and the Runner's prewarmed guest aligned.
 const (
 	MaxSlots         = 4
+	VMOverheadMiB    = 512
 	DefaultCPUs      = 2
 	DefaultMemoryMiB = 3072
 )

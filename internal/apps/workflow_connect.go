@@ -28,7 +28,7 @@ type poolOption struct {
 func readyPools(hosts []deviceapi.DeviceSnapshot, s coordinator.Settings) map[string]bool {
 	available := map[string]bool{}
 	for _, h := range hosts {
-		if canAcceptVM(h, coordinator.AutoArch, s.CPUs, s.MemoryMiB, s.Docker) {
+		if canAcceptVM(h, coordinator.AutoArch, s.MinimumCPUs(), s.MemoryMiB, s.Docker) {
 			available[h.Arch] = true
 		}
 	}

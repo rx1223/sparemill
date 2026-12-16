@@ -8,7 +8,9 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rx1223/sparemill/internal/coordinator"
 	"github.com/rx1223/sparemill/internal/deviceapi"
+	"github.com/rx1223/sparemill/internal/protocol"
 	"github.com/rx1223/sparemill/internal/store"
 )
 
@@ -110,6 +112,38 @@ func (p runnerPool) eligible(hosts []deviceapi.DeviceSnapshot) []deviceapi.Devic
 // Read only the immutable panel identity and the hub's current policy.
 func (c *control) eligibleDevices(now time.Time) []deviceapi.DeviceSnapshot {
 	return c.assignedPool().eligible(c.reg.Snapshots(now))
+}
+
+// Limit planning to this repository's pool. Offers reflect free CPU and
+// memory, but MaxRunners is a host-wide ceiling, not a free slot count.
+// This repository's reservations are checked again inside the claim lock.
+func (c *control) schedulingFleet(device string, offer protocol.Offer) coordinator.Fleet {
+	fleet := coordinator.Fleet{Peers: c.eligibleDevices(time.Now())}
+	if c.hub == nil {
+		return fleet
+	}
+	state := c.hub.snapshot()
+	for _, r := range state.Repositories {
+		e := r.panel.routing.Load()
+		if r.panel == c || e == nil {
+			continue
+		}
+		fleet.OccupiedElsewhere += e.ReservationsFor(device, c.reg)
+		if !r.Paused && !state.blocked(r.GitHubID) && state.poolFor(r.panel).Contains(device) && e.HasDemand(device, offer) {
+			fleet.CompetingDemand = true
+		}
+		for i := range fleet.Peers {
+			d := &fleet.Peers[i]
+			if d.ID == device || d.State != "available" || !d.CapacityKnown {
+				continue
+			}
+			d.MaxRunners -= e.ReservationsFor(d.ID, c.reg)
+			if d.MaxRunners <= 0 {
+				d.CapacityKnown = false
+			}
+		}
+	}
+	return fleet
 }
 
 func (p runnerPool) paired(reg *deviceapi.Registry) runnerPool {

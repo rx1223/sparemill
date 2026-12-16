@@ -163,7 +163,7 @@ func (c *control) activity(ctx context.Context) activityView {
 	}
 	v.Repo = c.settings.Repository
 	v.Active = c.engine.Active()
-	v.CPU = c.settings.CPUs
+	v.CPU = c.settings.MinimumCPUs()
 	v.Memory = c.settings.MemoryMiB
 	if c.suspended() {
 		v.QueueError = errPaused.Error()

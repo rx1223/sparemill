@@ -1,6 +1,10 @@
 package worker
 
-import "context"
+import (
+	"context"
+
+	"github.com/rx1223/sparemill/internal/protocol"
+)
 
 // VMCapacity describes hardware headroom, never a promise that a team can
 // place a job. Different teams can request different guest sizes.
@@ -53,7 +57,7 @@ func (p Plan) estimate(cfg Resources, used Status, free uint64, known bool) VMCa
 			v.Additional++
 			used.ActiveVMs++
 			cpu -= v.ExampleCPU
-			mem -= v.ExampleMemoryMiB + 512
+			mem -= v.ExampleMemoryMiB + protocol.VMOverheadMiB
 			continue
 		}
 		return v

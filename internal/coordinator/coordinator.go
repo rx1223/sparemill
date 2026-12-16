@@ -40,6 +40,8 @@ type Settings struct {
 	Docker                  bool
 	HostedFallback          bool
 	SmartFallback           bool `json:",omitempty"`
+	SmartScheduling         bool `json:",omitempty"`
+	SchedulingMinCPUs       int  `json:",omitempty"`
 }
 
 const (
@@ -64,6 +66,7 @@ type reservation struct {
 	VerifiedAt     time.Time `json:",omitempty"`
 	CheckIdleAfter time.Time
 	Smart          *smartLease `json:",omitempty"`
+	issuedAt       time.Time   // compare in-process grants with in-memory peer observations
 	Finished       bool
 }
 type ledger struct {
@@ -90,6 +93,7 @@ type Coordinator struct {
 	queue       QueueSnapshot
 	busy        map[int64]bool
 	permits     map[string]*poolDemand
+	preferSince time.Time // guarded by claimMu, cleared after a successful placement
 	nextScan    time.Time
 	pendingScan *queueBatch
 	scanCursor  *queueCursor
@@ -116,6 +120,9 @@ func NewWithKeyDir(settings Settings, stateDir, keyDir string) (*Coordinator, er
 	app := settings.AuthMode == "app"
 	if !repoPattern.MatchString(settings.Repository) || name[1] == "." || name[1] == ".." || settings.CPUs < 1 || settings.MemoryMiB < 1 {
 		return nil, errors.New("a valid owner/repository and positive VM resources are required")
+	}
+	if settings.SchedulingMinCPUs < 0 || settings.SchedulingMinCPUs > settings.CPUs {
+		return nil, errors.New("智能调度的最低 vCPU 必须介于 0 和仓库默认 vCPU 之间")
 	}
 	if app && settings.GitHubApp == nil || !app && (settings.AuthMode != "" && settings.AuthMode != "pat" || strings.TrimSpace(settings.GitHubToken) == "") {
 		return nil, errors.New("missing or invalid GitHub credentials")
@@ -271,6 +278,12 @@ func (c *Coordinator) Claim(ctx context.Context, deviceID string, cpus, memoryMi
 	return c.ClaimOffer(ctx, deviceID, protocol.Offer{CPUs: cpus, MemoryMiB: memoryMiB, Arch: arch})
 }
 func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer protocol.Offer) (*protocol.Lease, error) {
+	return c.ClaimWithFleet(ctx, deviceID, offer, nil)
+}
+
+// ClaimWithFleet uses the eligible peers' last observations for placement.
+// Only the polling device can actually receive a lease, against its live offer.
+func (c *Coordinator) ClaimWithFleet(ctx context.Context, deviceID string, offer protocol.Offer, observe func() Fleet) (*protocol.Lease, error) {
 	cpus, memoryMiB, arch := offer.CPUs, offer.MemoryMiB, offer.Arch
 	if offer.MaxRunners < 0 || offer.MaxRunners > protocol.MaxSlots || c.settings.Docker && !offer.Docker {
 		return nil, nil
@@ -281,10 +294,13 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 	if runnerHashes[arch] == "" || cpus < 1 || memoryMiB < 1 {
 		return nil, nil
 	}
-	if !c.claimMu.TryLock() {
-		return nil, nil
+	if !c.lockForOffer(ctx) {
+		return nil, ctx.Err()
 	}
 	defer c.claimMu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	occupied := c.reservationsLocked(deviceID, nil)
 	c.mu.Unlock()
@@ -297,8 +313,25 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 	// GitHub assigns a queued job to any matching registration. Until an
 	// outstanding rerun is accounted for, keep its original device out of
 	// the pool even if it has already reconnected.
-	pool := c.fittingPool(arch, cpus, memoryMiB)
-	if pool == nil || c.retryBlocksDevice(deviceID, arch) {
+	if c.retryBlocksDevice(deviceID, arch) {
+		return nil, nil
+	}
+	var pool *poolDemand
+	if c.settings.SmartScheduling {
+		// A queue scan or earlier JIT registration may have taken seconds.
+		// Read peers only now, and never subtract guest resources twice.
+		var fleet Fleet
+		if observe != nil {
+			fleet = observe()
+		}
+		pool, cpus, memoryMiB = c.schedule(deviceID, offer, occupied+fleet.OccupiedElsewhere, fleet.Peers)
+		if fleet.CompetingDemand && pool != nil && pool.elastic() && cpus > c.settings.CPUs {
+			cpus, memoryMiB = c.settings.CPUs, c.settings.MemoryMiB
+		}
+	} else if pool = c.fittingPool(arch, cpus, memoryMiB); pool != nil {
+		cpus, memoryMiB = pool.cpus, pool.memoryMiB
+	}
+	if pool == nil {
 		return nil, nil
 	}
 	// Recheck visibility immediately before minting every credential.
@@ -372,6 +405,7 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 	if err != nil {
 		return nil, err
 	}
+	c.preferSince = time.Time{}
 	pool.count--
 	if len(pool.trusted) > 0 {
 		pool.trusted = pool.trusted[1:]
@@ -387,6 +421,7 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	r = c.state.Reservations[id]
+	r.issuedAt = c.clock()
 	r.RunnerID = runnerID
 	if r.Smart != nil && !c.clock().Before(r.Smart.Deadline) {
 		r.Finished = true
@@ -397,7 +432,7 @@ func (c *Coordinator) ClaimOffer(ctx context.Context, deviceID string, offer pro
 	if r.Finished || !c.clock().Before(r.Expires) {
 		return nil, ErrLeaseInvalid
 	}
-	return &protocol.Lease{Docker: c.settings.Docker, Repository: c.settings.Repository, ID: id, RunnerID: runnerID, CPUs: pool.cpus, MemoryMiB: pool.memoryMiB, JITConfig: config, RunnerVersion: runnerVersion, RunnerSHA256: runnerHashes[arch]}, nil
+	return &protocol.Lease{Docker: c.settings.Docker, Repository: c.settings.Repository, ID: id, RunnerID: runnerID, CPUs: cpus, MemoryMiB: memoryMiB, JITConfig: config, RunnerVersion: runnerVersion, RunnerSHA256: runnerHashes[arch]}, nil
 }
 
 // When GitHub timestamps match, prefer the job that needs this architecture.

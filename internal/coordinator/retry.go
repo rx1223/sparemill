@@ -349,7 +349,7 @@ func (c *Coordinator) processRetry(ctx context.Context, e historyEntry, devices 
 	if !MatchesArch(arch, e.Evidence.Arch) {
 		return set("skipped", "仓库默认架构已更改，原任务需在核对架构后手动重跑。")
 	}
-	cpus, memory := pool.resources(c.settings.CPUs, c.settings.MemoryMiB)
+	cpus, memory := pool.resources(c.settings.MinimumCPUs(), c.settings.MemoryMiB)
 	if c.retryBlocksDevice("", arch) || !c.hasSpareHost(e, devices(c.clock()), arch, cpus, memory) {
 		return set("waiting", "等待另一台已开启共享、架构匹配且资源足够的设备。")
 	}

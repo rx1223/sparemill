@@ -158,7 +158,7 @@ func (s loadState) plan(now time.Time, logical, total, available int, cfg Resour
 	// No load reduction is responsible when hardware or the user's
 	// configured concurrency would already preclude another guest.
 	if used.ActiveVMs >= cfg.Limit() || (logical > 0 && total > 0 &&
-		(maxCPU <= used.AllocatedCPUs || maxMem-used.AllocatedMemoryMiB-(used.ActiveVMs+1)*512 < 512)) {
+		(maxCPU <= used.AllocatedCPUs || maxMem-used.AllocatedMemoryMiB-(used.ActiveVMs+1)*protocol.VMOverheadMiB < 512)) {
 		info.Reason = ""
 		return Plan{Sharing: info}
 	}

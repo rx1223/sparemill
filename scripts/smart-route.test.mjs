@@ -86,6 +86,19 @@ test('first run stays compatible and a full rerun requires its own route, signal
   assert.deepEqual(forced.runners, hosted)
   assert.equal(forced.reads, 0)
 })
+test('two six-core devices leave two hosted shards or none with a one-core minimum', async () => {
+  // Match TestSmartSchedulingSimulation. The Coordinator probes four registrations
+  // at 5s and the remaining two or four at 10s. Earlier statuses stay visible.
+  for (const count of [6, 8]) {
+    const statuses = Array.from({length: count}, (_, i) => ready(i + 1))
+    const plan = await simulate(t => {
+      if (t < 5000) return []
+      return [...statuses.slice(0, t < 10000 ? 4 : count), preparing]
+    })
+    assert.equal(plan.reason, count === 8 ? 'local' : 'mixed')
+    assert.deepEqual(plan.runners, [...statuses.map(s => s.description), ...hosted.slice(count)])
+  }
+})
 test('collect staggered capacity once, without reordering labels or restarting the window', async () => {
   const plan = await simulate(t => {
     if (t >= 10000) return [ready(4)]

@@ -132,7 +132,7 @@ func (c *Coordinator) addSmartRoutes(ctx context.Context, r workflowRun, jobs []
 		if !c.trustSmartRoute(ctx, route, &d.trust) {
 			return
 		}
-		d.queued[route.key()] = &poolDemand{key: route.key(), smart: route, arch: arch, cpus: c.settings.CPUs, memoryMiB: c.settings.MemoryMiB, count: route.slots, oldest: j.StartedAt}
+		d.queued[route.key()] = &poolDemand{key: route.key(), smart: route, arch: arch, cpus: c.settings.MinimumCPUs(), memoryMiB: c.settings.MemoryMiB, count: route.slots, oldest: j.StartedAt}
 	}
 }
 

@@ -32,6 +32,12 @@ type LeaseEvidence struct {
 	RunnerInterruptedAt                                               time.Time
 }
 
+// Available reports current capacity for a new guest, never the configured sharing ceiling.
+func (d DeviceSnapshot) Available(now time.Time) bool {
+	return d.State == "available" && d.CapacityKnown && d.CPUs > 0 && d.MemoryMiB > 0 &&
+		!d.LastSeen.IsZero() && now.Sub(d.LastSeen) < presenceTTL
+}
+
 func (r *Registry) Snapshots(now time.Time) []DeviceSnapshot {
 	r.mu.Lock()
 	defer r.mu.Unlock()

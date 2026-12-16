@@ -220,7 +220,7 @@ func smokePool(choice string, hosts []deviceapi.DeviceSnapshot, s coordinator.Se
 		return "", fmt.Errorf("请选择可用的设备架构")
 	}
 	for _, h := range hosts {
-		if canAcceptVM(h, coordinator.AutoArch, s.CPUs, s.MemoryMiB, s.Docker) {
+		if canAcceptVM(h, coordinator.AutoArch, s.MinimumCPUs(), s.MemoryMiB, s.Docker) {
 			// Exercise the repository policy without pinning the first reporting host.
 			if s.DefaultArch == coordinator.AutoArch {
 				return "sparemill", nil
