@@ -34,6 +34,49 @@ async function simulate(messages, options={}) {
   return {...route,reads,time}
 }
 const hosted = Array(8).fill('ubuntu-latest')
+const fast = {env:{WINDOW:'11'}}
+test('short route uses the 15s coordinator marker and keeps the fastest eight-shard placement', async()=>{
+  const plan=await simulate(t=>t<6500 ? [preparing] : t<7400 ? [ready(1)] : [ready(1),ready(2)],fast)
+  assert.equal(plan.reason,'mixed')
+  assert.deepEqual(plan.runners,[ready(1).description,ready(2).description,...hosted.slice(2)])
+  assert.ok(plan.time<=9500)
+  const full=await simulate(()=>hosted.map((_,i)=>ready(i+1)),fast)
+  assert.equal(full.reason,'local')
+  assert.equal(full.time,0)
+  assert.match(workflow,/inputs\.wait-seconds < 15 && 15 \|\| inputs\.wait-seconds/)
+})
+test('short route counts setup and HTTP latency against the deadline, never using late or stale labels',async()=>{
+  const offline=await simulate(()=>[],fast)
+  assert.equal(offline.time,11000)
+  assert.equal(offline.reason,'no-coordinator-response')
+  assert.ok(offline.reads<=14)
+  const delayed=await simulate(()=>[preparing, {...ready(1),context:'sparemill/route/123/1/42'}],
+    {...fast,jobs:[{...job,started_at:new Date(-3200).toISOString()}]})
+  assert.equal(delayed.time,7800)
+  assert.equal(delayed.reason,'queue-timeout')
+  assert.deepEqual(delayed.runners,hosted)
+  const late=await simulate((t,advance)=>{advance(11000-t);return [ready(1)]},fast)
+  assert.deepEqual(late.runners,hosted)
+  for(const window of ['9','11.1','301']){
+    const invalid=await simulate(()=>[ready(1)],{env:{WINDOW:window}})
+    assert.equal(invalid.reason,'invalid-input')
+    assert.equal(invalid.reads,0)
+  }
+})
+test('short route retries transient reads but does not discard confirmed slots',async()=>{
+  const limits=[]
+  const plan=await simulate(t=>{
+    if(t>=4500) throw new DOMException('timed out','TimeoutError')
+    return [ready(1)]
+  },{...fast,lookup(t,advance,limit){
+    limits.push(limit)
+    if(limits.length<3){advance(limit);throw new DOMException('timed out','TimeoutError')}
+    return {jobs:[job]}
+  }})
+  assert.deepEqual(limits,[1800,1800,1800])
+  assert.deepEqual(plan.runners,[ready(1).description,...hosted.slice(1)])
+  assert.ok(plan.time<=6000)
+})
 test('offline, rejected PR, and queue timeout each choose a single hosted target per shard', async ()=>{
   const offline=await simulate(()=>[])
   assert.deepEqual(offline.runners,hosted)

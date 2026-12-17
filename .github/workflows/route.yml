@@ -8,7 +8,7 @@ on:
         type: number
         default: 1
       wait-seconds:
-        description: Maximum local preparation window (15 to 300 seconds)
+        description: Maximum decision window (10 to 300 seconds, use 11 for a short warm-pool check)
         type: number
         default: 120
       key:
@@ -46,7 +46,9 @@ jobs:
     # Only this in-progress signal can cause Coordinator to prepare a local slot.
     # The gate never checks out, imports, or executes the caller's code.
     # Keep v1 for first runs. Only rerun-aware Coordinators reserve v2 slots.
-    name: ${{ (inputs.hosted-only || (github.event_name == 'pull_request' && !inputs.allow-pr)) && 'SpareMill hosted' || format('sparemill-route-{0}-{1}-{2}-{3}', github.run_attempt == '1' && 'v1' || 'v2', inputs.key, inputs.slots, inputs.wait-seconds) }}
+    # Older Coordinators require a minimum 15s permit. The decision can end
+    # sooner. Never advertise a shorter, unrecognized lease to a live pool.
+    name: ${{ (inputs.hosted-only || inputs.wait-seconds < 10 || (github.event_name == 'pull_request' && !inputs.allow-pr)) && 'SpareMill hosted' || format('sparemill-route-{0}-{1}-{2}-{3}', github.run_attempt == '1' && 'v1' || 'v2', inputs.key, inputs.slots, inputs.wait-seconds < 15 && 15 || inputs.wait-seconds) }}
     runs-on: ubuntu-latest
     timeout-minutes: 7
     outputs:
@@ -80,7 +82,7 @@ jobs:
             const runners = Array(Number.isInteger(count) && count >= 1 && count <= 16 ? count : 1).fill(hosted)
             const result = reason => ({ runners, reason })
             if (env.HOSTED_ONLY === 'true') return result('hosted-only')
-            if (count !== runners.length || !Number.isInteger(window) || window < 15 || window > 300 ||
+            if (count !== runners.length || !Number.isInteger(window) || window < 10 || window > 300 ||
                 !/^[a-z0-9]{1,16}$/.test(key) || !/^[1-9][0-9]*$/.test(run) || !/^[1-9][0-9]*$/.test(attempt)) return result('invalid-input')
             const repo = env.GITHUB_REPOSITORY
             if (event.repository?.private !== true || event.repository.full_name !== repo ||
@@ -96,7 +98,8 @@ jobs:
                        !env.GITHUB_REF.startsWith('refs/heads/') || event.deleted) return result('ineligible')
             if (!/^[0-9a-f]{40}$/.test(sha)) return result('missing-sha')
 
-            const marker = (attempt === '1' ? 'sparemill-route-v1-' : 'sparemill-route-v2-') + key + '-' + count + '-' + window
+            const fast = window < 15
+            const marker = (attempt === '1' ? 'sparemill-route-v1-' : 'sparemill-route-v2-') + key + '-' + count + '-' + Math.max(15, window)
             let deadline = now() + window * 1000
             const ready = new Set()
             let jobID, preparing = false
@@ -109,12 +112,12 @@ jobs:
                 const remaining = deadline - now()
                 if (remaining <= 0) throw new Error('Route deadline reached')
                 try {
-                  return await request('/repos/' + repo + path, Math.min(8000, remaining))
+                  return await request('/repos/' + repo + path, Math.min(fast ? 1800 : 8000, remaining))
                 } catch (error) {
                   const timeout = ['TimeoutError', 'AbortError'].includes(error?.name)
                   const status = Number.isInteger(error?.status) ? error.status : 0
                   const transient = timeout || error?.network || [500, 502, 503, 504].includes(status)
-                  const delay = 1000 * (retries + 1)
+                  const delay = (fast ? 250 : 1000) * (retries + 1)
                   const retry = transient && !error?.backoff && !ready.size && retries < 2 && now() + delay < deadline
                   const reason = timeout ? 'timeout' : status ? 'HTTP ' + status : error?.network ? 'network' : 'read failed'
                   console.log('SpareMill', endpoint, reason, retry ? 'retry in ' + delay + ' ms' : 'no retry')
@@ -164,12 +167,13 @@ jobs:
                 if (ready.size >= count) break
                 if (!previous && ready.size) {
                   // Start once, never extend the original preparation deadline.
-                  deadline = Math.min(deadline, observed + 10000)
+                  deadline = Math.min(deadline, observed + (fast ? 1800 : 10000))
                   console.log('SpareMill collecting', ready.size, 'ready, up to', deadline - observed, 'ms remaining')
                 }
               }
               const remaining = deadline - now()
-              if (remaining > 0) await wait(Math.min(ready.size ? 3000 : 5000, remaining))
+              const poll = fast ? (ready.size ? 600 : 1000) : (ready.size ? 3000 : 5000)
+              if (remaining > 0) await wait(Math.min(poll, remaining))
             }
             if (ready.size) {
               const labels = [...ready].slice(0, count)
@@ -198,6 +202,7 @@ jobs:
           }
           const event = JSON.parse(fs.readFileSync(env.GITHUB_EVENT_PATH, 'utf8'))
           let plan
+          const start = Date.now()
           try {
             plan = await decide(env, event, request, Date.now, sleep)
           } catch {
@@ -207,5 +212,6 @@ jobs:
           }
           const local = plan.runners.filter(x => x !== 'ubuntu-latest').length
           console.log('SpareMill placement', plan.reason, 'local', local, 'hosted', plan.runners.length - local)
+          console.log('SpareMill decision time', Date.now() - start, 'ms, budget', env.WINDOW, 's')
           fs.appendFileSync(env.GITHUB_OUTPUT, 'attempt=' + env.GITHUB_RUN_ATTEMPT + '\nrunner=' + plan.runners[0] + '\nrunners=' + JSON.stringify(plan.runners) + '\nreason=' + plan.reason + '\n')
           NODE
