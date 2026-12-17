@@ -38,6 +38,7 @@ func TestProductPages(t *testing.T) {
 			tc.prefix + "site.js?v=v1.2.3", tc.prefix + "site.css?v=v1.2.3", tc.prefix + "fleet.svg?v=v1.2.3",
 			`id="lang" href="` + tc.alternate + `"`, `id="scheduling"`, `id="download"`, "sparemill-coordinator-macos-universal.zip",
 			"sparemill-runner-macos-universal.pkg", "SHA256SUMS.txt",
+			`/releases/tag/v1.2.3" class="news"><b>v1.2.3</b>`,
 		} {
 			if !strings.Contains(page, want) {
 				t.Errorf("%s lacks %s", tc.lang, want)

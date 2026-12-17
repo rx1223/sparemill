@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/rx1223/sparemill/internal/localui"
@@ -19,6 +20,9 @@ func (p *runnerPanel) MenuState() localui.MenuState {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	activity := a.prefs.localActivity(a.phase, a.status, time.Now())
+	pending := a.resumeWaitingLocked()
+	var retryAt *time.Time
+	detail := fmt.Sprintf("本机预留 %d 个 CPU 和 %d MiB 内存", a.prefs.ReserveCPUs, a.prefs.ReserveMemoryMiB)
 	label := "已暂停"
 	switch {
 	case a.closed:
@@ -51,14 +55,24 @@ func (p *runnerPanel) MenuState() localui.MenuState {
 		}
 	case a.recoveryFailed:
 		label = "已暂停 · 需要检查现场"
+	case pending:
+		label = "等待自动恢复共享"
+		if !a.resumeRetryAt.IsZero() {
+			at := a.resumeRetryAt.UTC()
+			retryAt = &at
+			label, detail = "等待重试恢复共享", strings.TrimPrefix(a.status.Message, resumeRetryNotice)
+		}
 	}
 	if at := resumeLabel(a.prefs.ResumeAt); at != "" {
 		label += " · " + at + " 恢复"
 	}
 	return localui.MenuState{
-		Role: "runner", ActiveWork: max(len(a.activeLeases), a.status.ActiveVMs-a.status.WarmVMs), OfferState: a.status.OfferState, LocalActivity: &activity, Detail: fmt.Sprintf("本机预留 %d 个 CPU 和 %d MiB 内存", a.prefs.ReserveCPUs, a.prefs.ReserveMemoryMiB),
-		Label: label, CanPause: (a.phase == "share" || a.prefs.ResumeAt != nil || a.resumePendingLocked()) && !a.closed && !a.updateReady,
-		CanSetTimer: a.phase == "share" && !a.closed && !a.updateReady,
+		Role: "runner", Label: label, Detail: detail,
+		ActiveWork: max(len(a.activeLeases), a.status.ActiveVMs-a.status.WarmVMs),
+		OfferState: a.status.OfferState, LocalActivity: &activity,
+		ResumePending: pending, ResumeRetryAt: retryAt, ShareAtLogin: a.prefs.ShareAtLogin,
+		CanPause:    (a.phase == "share" || a.prefs.ResumeAt != nil || pending) && !a.closed && !a.updateReady,
+		CanSetTimer: a.phase == "share" && a.prefs.enabled() && !a.closed && !a.updateReady,
 		CanStart:    canStartWith(a.connectionViews()) && a.phase == "" && !a.recoveryFailed && !a.closed && !a.updating,
 	}
 }
@@ -75,6 +89,8 @@ func (p *runnerPanel) SharingFromMenu(action string) error {
 		return p.app.pauseSharing("", "tomorrow")
 	case "start":
 		return p.app.startSharing(p.app.ctx)
+	case "retry-resume", "cancel-resume":
+		return p.app.controlResume(p.app.ctx, action == "retry-resume")
 	}
 	return errors.New("未知菜单操作")
 }

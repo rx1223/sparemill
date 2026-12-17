@@ -37,7 +37,16 @@
         let active = RepositoryScheduling(["smart_scheduling": true, "scheduling_min_cpus": 1])
         precondition(active.enabled && active.minimumSize(legacy) == "1 vCPU · 3 GiB")
         let saved = RepositoryScheduling(["smart_scheduling": false, "scheduling_min_cpus": 2])
-        precondition(!saved.enabled && !saved.valid(for: 1) && saved.valid(for: 2))
+        precondition(!saved.enabled && saved.valid(for: 1) && saved.valid(for: 2))
+        var smaller = ["cpus":"1"]
+        saved.write(to: &smaller)
+        precondition(saved.followsDefaultOnSave(1) && smaller["scheduling_min_cpus"] == "0")
+        var larger = ["cpus":"4"]
+        saved.write(to: &larger)
+        precondition(!saved.followsDefaultOnSave(4) && larger["scheduling_min_cpus"] == "2")
+        var enabled = saved
+        enabled.enabled = true
+        precondition(!enabled.followsDefaultOnSave(1) && !enabled.valid(for: 1))
         precondition(!RepositoryScheduling(["scheduling_min_cpus": -1]).valid(for: 2))
         m.confirmRestartIfIdle(hidden: false)
         precondition(!m.preparingRestart)
@@ -62,6 +71,109 @@
         precondition(stateName("waiting_for_load", m) == "等待设备负载恢复")
         precondition(stateName("waiting_for_disk", m) == "等待磁盘空间")
         precondition(stateName("different_arch", m) == "架构不匹配")
-        print("Passed coordinator-only simulated scheduling, navigation, stale target, scope, URL and translation checks")
+        checkSetup()
+        checkExternalRepositoryChange()
+        checkAccessAndInvites()
+        checkWorkflows()
+        print("Passed Coordinator setup, scheduling, navigation, access, invitation, workflow, URL and translation checks")
+    }
+
+    @MainActor private static func checkSetup() {
+        var requests: [String] = []
+        let m = NativePanelModel(role: "coordinator") { command, _ in requests.append(command) }
+        precondition(SetupStep.next(m) == .github)
+        m.status = ["github_connections": [["auth_mode": "app", "id": "1", "paused": true]]]
+        precondition(SetupStep.next(m) == .github)
+        m.status = ["github_connections": [["auth_mode": "app", "id": "1"]]]
+        precondition(SetupStep.next(m) == .repositories)
+        m.status = ["configured": true, "connections": [["id":"a/b", "repository":"a/b", "selected":true]]]
+        precondition(SetupStep.next(m) == .devices)
+        m.datasets = ["readiness":["members":1], "smoke":["status":"no_test"]]
+        precondition(SetupStep.next(m) == .test)
+        m.datasets["smoke"] = ["status":"running"]
+        precondition(SetupStep.next(m) == nil)
+
+        let names: Set<String> = ["org/alpha", "org/zeta", "org/beta"]
+        precondition(repositoryOrder(names, first: "org/zeta") == ["org/zeta", "org/alpha", "org/beta"])
+        precondition(repositoryOrder(names, first: "org/beta").first == "org/beta")
+        precondition(repositoryOrder(names, first: "org/removed") == names.sorted())
+        precondition(repositoryOrder([], first: "org/removed").isEmpty)
+
+        for command in ["invite", "pool-save", "github-connect", "github-import", "connection-add"] {
+            m.perform(command)
+            precondition(m.performingAction && m.busy)
+            m.receive(["command":command, "disconnected":true])
+            precondition(m.disconnected && m.busy && !m.performingAction && !m.errorMessage.isEmpty)
+            let count = requests.count
+            m.perform(command)
+            precondition(requests.count == count)
+            m.refresh(manual:true)
+            precondition(requests.last == "refresh")
+            m.receive(["command":"refresh", "status":m.status])
+            precondition(!m.busy && !m.errorMessage.isEmpty)
+        }
+    }
+
+    @MainActor private static func checkExternalRepositoryChange() {
+        var requests: [(String, [String: String])] = []
+        let m = NativePanelModel(role: "coordinator") { requests.append(($0, $1)) }
+        let original: Record = ["configured":true, "connection_id":"org/a", "repository":"org/a"]
+        let next: Record = ["configured":true, "connection_id":"org/b", "repository":"org/b"]
+        let changed: Record = ["command":"refresh", "status":next, "datasets":["queue":["count":2]]]
+        m.receive(["command":"refresh", "status":original, "datasets":["queue":["count":1]]])
+        m.navigate(.repository)
+        m.repositoryEdited = true
+        m.receive(changed)
+        precondition(m.status.value("connection_id") == "org/a" && m.externalRepository == "org/b")
+        precondition(m.repositoryEdited && m.datasets["queue"]?.value("count") == "1")
+        m.resumeEditingRepository()
+        precondition(requests.count == 1 && requests.first?.0 == "connection")
+        precondition(requests.first?.1 == ["action":"switch", "id":"org/a"])
+        m.receive(["command":"connection", "status":original])
+        precondition(m.externalRepository == nil && m.repositoryEdited)
+        m.receive(changed)
+        m.discardForExternalChange()
+        precondition(m.showDiscard && m.repositoryEdited && m.status.value("connection_id") == "org/a")
+        m.discardAndNavigate()
+        precondition(m.externalRepository == nil && !m.repositoryEdited && m.section == .repository)
+        precondition(m.status.value("connection_id") == "org/b" && m.datasets["queue"]?.value("count") == "2")
+        precondition(requests.count == 1)
+    }
+
+    @MainActor private static func checkAccessAndInvites() {
+        let m = NativePanelModel(role: "coordinator") { _,_ in }
+        let first = DataRow(id: "11111111abc", record: ["name":"Mac", "active_assignments":2])
+        let other = DataRow(id: "22222222xyz", record: ["name":"Mac"])
+        precondition(first.deviceName != other.deviceName && first.revokeWarning(m).contains("11111111"))
+        precondition(first.revokeWarning(m).contains("2") && first.revokeWarning(m).contains("interrupts"))
+        precondition(other.revokeWarning(m).contains("unknown"))
+        let pending = DataRow(id:"issued", record:["status":"pending","can_copy":true,"recipient":"Alex"])
+        precondition(pending.canCopyInvite && pending.inviteName(m) == "Alex")
+        let unavailable = DataRow(id:"offline", record:["status":"pending"])
+        precondition(unavailable.pendingInvite && !unavailable.canCopyInvite)
+        for status in ["used", "expired", "revoked"] {
+            let row = DataRow(id:status, record:["status":status,"can_copy":true])
+            precondition(!row.canCopyInvite && !row.pendingInvite)
+        }
+        m.chinese = true
+        precondition(other.revokeWarning(m).contains("未知") && first.revokeWarning(m).contains("中断"))
+    }
+
+    @MainActor private static func checkWorkflows() {
+        let m = NativePanelModel(role: "coordinator") { _,_ in }
+        for mode in WorkflowMode.allCases {
+            precondition(WorkflowMode(smart:mode.needsRoute, hosted:mode.usesVariable) == mode)
+        }
+        precondition(WorkflowMode(smart:true, hosted:true) == .mixed)
+        precondition(workflowDestination(["routing":"conditional"], smart:true, model:m).contains("original runner"))
+        precondition(workflowDestination(["routing":"variable"], smart:true, model:m).contains("SPAREMILL_HOSTED"))
+        precondition(workflowDestination(["routing":"local"], smart:true, model:m).contains("route"))
+        precondition(workflowDestination(["routing":"manual"], smart:true, model:m) == "Review manually")
+        precondition(SmokeWorkflow.missing.link == "new_file_url")
+        precondition(SmokeWorkflow.disabled.link == "actions_url")
+        precondition(SmokeWorkflow.ready.link == "file_url")
+        m.chinese = true
+        precondition(SmokeWorkflow.disabled.action(m).contains("启用"))
+        precondition(workflowDestination(["routing":"conditional"], smart:false, model:m).contains("保留原环境"))
     }
 }

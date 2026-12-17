@@ -153,6 +153,27 @@ func TestHostedGuardrails(t *testing.T) {
 	}
 }
 
+func TestWorkflowPreviewRouting(t *testing.T) {
+	j := WorkflowJobPreview{Prefix: "runs-on: "}
+	check := func(label, want string) {
+		t.Helper()
+		if got := j.Routing(label); got != want {
+			t.Fatalf("routing %s = %q, want %q for %+v", label, got, want, j)
+		}
+	}
+	check("", "manual")
+	check("sparemill", "local")
+	j.HostedFallback = "ubuntu-latest"
+	check("sparemill", "conditional")
+	j.useHosted = true
+	check("sparemill", "variable")
+	check("sparemill-arm64", "conditional")
+	j.PinnedArch = "arm64"
+	check("sparemill", "conditional")
+	j.Problem = "unsupported"
+	check("sparemill", "manual")
+}
+
 func TestWorkflowHostedAndDockerPreview(t *testing.T) {
 	for _, original := range []string{"ubuntu-latest", "sparemill"} {
 		for _, direct := range []bool{true, false} {

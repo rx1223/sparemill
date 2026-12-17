@@ -38,6 +38,9 @@ type MenuState struct {
 	CanPause       bool            `json:"can_pause"`
 	CanSetTimer    bool            `json:"can_set_timer"`
 	CanStart       bool            `json:"can_start"`
+	ResumePending  bool            `json:"resume_pending"`
+	ShareAtLogin   bool            `json:"share_at_login,omitempty"`
+	ResumeRetryAt  *time.Time      `json:"resume_retry_at,omitempty"`
 	Command        string          `json:"command"`
 	Error          string          `json:"error,omitempty"`
 	Result         any             `json:"result,omitempty"`
@@ -139,9 +142,13 @@ func desktopCommands(handler http.Handler, language *languagePreference, updates
 				} else {
 					err = updates.postpone(input.Command == "update-later")
 				}
-			case "update-auto", "update-check":
+			case "update-auto", "update-check", "update-probe", "update-install":
 				if updates == nil || updates.execute == nil || updates.openFeed == nil {
 					err = errors.New("Software updates are unavailable")
+					break
+				}
+				if input.Command == "update-probe" || input.Command == "update-install" {
+					err = updates.nativeCheck(input.Command == "update-install", input.Fields["version"])
 					break
 				}
 				if input.Command == "update-check" {

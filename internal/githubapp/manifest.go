@@ -38,7 +38,7 @@ func validManifestRepository(repo string) bool {
 
 // The manifest contains no credentials. The owner's public profile determines
 // where GitHub should register the private App, even for a private repository.
-func Registration(ctx context.Context, repo, state, redirect, suffix string, preview bool) (string, string, error) {
+func Registration(ctx context.Context, repo, state, redirect, suffix string, options RegistrationOptions) (string, string, error) {
 	if !validManifestRepository(repo) || redirect != manifestCallback {
 		return "", "", errors.New("invalid repository")
 	}
@@ -48,7 +48,7 @@ func Registration(ctx context.Context, repo, state, redirect, suffix string, pre
 		account.Type != "User" && account.Type != "Organization" {
 		return "", "", errors.New("无法确认仓库所有者，请检查地址和 GitHub 连接")
 	}
-	return registration(owner, account.Type == "Organization", state, redirect, suffix, RegistrationOptions{WorkflowRead: preview})
+	return registration(owner, account.Type == "Organization", state, redirect, suffix, options)
 }
 
 // RegistrationOptions controls optional permissions in a new private App.

@@ -59,18 +59,73 @@ final class NativePanelModel: ObservableObject {
     @Published private(set) var lastUpdated: Date?
     @Published var showDiscard = false
     private var destination: NativeSection?
-    var repositoryEdited = false
+    @Published var repositoryEdited = false
     #if SPAREMILL_RUNNER
     let runnerEdits = RunnerResourceEdits()
+    @Published var pairDeviceName = ""
+    @Published var pairAddress = ""
+    @Published var pairingHasSecret = false
+    @Published var showStartChoice = false
+    private struct StartRequest {
+        let command: String
+        let fields: [String: String]
+    }
+    private var requestedStart: StartRequest?
+    private var afterSave: StartRequest?
+
+    // A start from the menu bar, overview or first pairing must use the same
+    // explicit choice. Never carry a failed or unconfirmed save into a retry.
+    var canSaveAndStart: Bool { runnerEdits.reserveFields(status) != nil }
+
+    func resolveStart(save: Bool?) {
+        let request = requestedStart
+        requestedStart = nil
+        showStartChoice = false
+        guard let request, let save, !busy else { return }
+        if save {
+            guard let fields = runnerEdits.reserveFields(status) else {
+                errorMessage = t("Review Resources & Schedule before sharing.", "请先检查资源与时段设置。")
+                return
+            }
+            afterSave = request
+            submit("reserve", fields)
+        } else {
+            submit(request.command, request.fields)
+        }
+    }
+    #else
+    // Freeze the editor if a CLI client changes the active repository. Do not
+    // put another repository's credentials, datasets or revision under its draft.
+    @Published private(set) var externalRepository: String?
+    private var deferredStatus: [String: Any]?
+    private var deferredData: [String: [String: Any]]?
+    func discardForExternalChange() {
+        destination = .repository
+        showDiscard = true
+    }
+    func resumeEditingRepository() {
+        guard let id = status["connection_id"] as? String, !id.isEmpty else { return }
+        perform("connection", ["action": "switch", "id": id])
+    }
     #endif
     var performingAction: Bool { pending != nil }
     var preparingRestart: Bool { pending == "update-confirm" }
     var hasUnsavedEdits: Bool {
         #if SPAREMILL_RUNNER
-        return runnerEdits.hasChanges
+        return runnerEdits.hasChanges || pairingHasSecret || requestedStart != nil || afterSave != nil
         #else
         return repositoryEdited
         #endif
+    }
+
+    var draftSection: NativeSection? {
+        #if SPAREMILL_RUNNER
+        if pairingHasSecret { return .connection }
+        if runnerEdits.hasChanges { return .resources }
+        #else
+        if repositoryEdited { return .repository }
+        #endif
+        return nil
     }
 
     // A poll can be in flight when the user starts editing. Make the last
@@ -104,7 +159,7 @@ final class NativePanelModel: ObservableObject {
     func navigate(_ section: NativeSection) {
         choseSection = true
         guard section != self.section else { return }
-        if self.section == .repository && repositoryEdited {
+        if (self.section == .repository && repositoryEdited) || draftSection == .connection {
             destination = section
             showDiscard = true
             return
@@ -115,12 +170,37 @@ final class NativePanelModel: ObservableObject {
     func discardAndNavigate() {
         guard let next = destination else { return }
         repositoryEdited = false
+        #if SPAREMILL_RUNNER
+        pairingHasSecret = false
+        #else
+        if let snapshot = deferredStatus {
+            lastCommand = ""
+            result = [:]
+            status = snapshot
+            datasets = deferredData ?? [:]
+            externalRepository = nil
+            deferredStatus = nil
+            deferredData = nil
+        }
+        #endif
         destination = nil
         navigate(next)
     }
 
     func perform(_ command: String, _ fields: [String: String] = [:]) {
         guard !busy else { return }
+        #if SPAREMILL_RUNNER
+        if runnerEdits.hasChanges && (command == "start" || command == "retry-resume" ||
+            (command == "pair" && fields["share"] == "start")) {
+            requestedStart = StartRequest(command: command, fields: fields)
+            showStartChoice = true
+            return
+        }
+        #endif
+        submit(command, fields)
+    }
+
+    private func submit(_ command: String, _ fields: [String: String]) {
         var fields = fields
         // A CLI user can switch the repository between a snapshot and an action.
         // Only scope commands that implicitly address the selected repository.
@@ -153,6 +233,9 @@ final class NativePanelModel: ObservableObject {
         serviceNotice = reply["service_notice"] as? String ?? ""
         if disconnected {
             if pending == command {
+                #if SPAREMILL_RUNNER
+                afterSave = nil
+                #endif
                 pending = nil
                 pendingRepository = nil
                 errorMessage = t("The service did not confirm this action. Check its result before trying again.", "后台未确认这次操作。请先核对结果，再决定是否重试。")
@@ -160,6 +243,23 @@ final class NativePanelModel: ObservableObject {
             return
         }
         if let snapshot = reply["status"] as? [String: Any], !snapshot.isEmpty {
+            #if !SPAREMILL_RUNNER
+            if repositoryEdited, section == .repository,
+               status["connection_id"] as? String != snapshot["connection_id"] as? String {
+                externalRepository = snapshot["repository"] as? String ?? ""
+                deferredStatus = snapshot
+                deferredData = reply["datasets"] as? [String: [String: Any]]
+                if pending == command {
+                    pending = nil
+                    pendingRepository = nil
+                    errorMessage = reply["error"] as? String ?? t("Check the original repository before retrying.", "请先核对原仓库的操作结果。")
+                }
+                return
+            }
+            externalRepository = nil
+            deferredStatus = nil
+            deferredData = nil
+            #endif
             if role == "coordinator", status["connection_id"] as? String != snapshot["connection_id"] as? String {
                 // Workflow links, previous YAML and queue rows belong to one repository.
                 lastCommand = ""
@@ -191,6 +291,21 @@ final class NativePanelModel: ObservableObject {
             errorMessage = error
             let previous = pendingRepository
             pendingRepository = nil
+            #if SPAREMILL_RUNNER
+            if command == "reserve", let request = afterSave {
+                afterSave = nil
+                guard error.isEmpty else { return }
+                // sync() above reconciles the draft with the service's reply.
+                // A stale reply or conflicting edit must not authorize a start.
+                guard let saved = reply["status"] as? [String: Any], saved["reserve_cpu"] != nil,
+                      saved["reserve_memory_mib"] != nil, !runnerEdits.hasChanges, !runnerEdits.conflict else {
+                    errorMessage = t("Check the saved limits before starting.", "请先确认资源设置已保存，再开始共享。")
+                    return
+                }
+                submit(request.command, request.fields)
+                return
+            }
+            #endif
             if let previous, previous != status["connection_id"] as? String {
                 if error.isEmpty {
                     errorMessage = t("The selected repository changed. Check the original repository for the result.",
@@ -201,6 +316,12 @@ final class NativePanelModel: ObservableObject {
             if error.isEmpty {
                 lastCommand = command
                 result = reply["result"] as? [String: Any] ?? [:]
+                #if !SPAREMILL_RUNNER
+                if command == "invite-copy" {
+                    coordinatorCopyInvitation(result)
+                    result = result.filter { $0.key == "id" }
+                }
+                #endif
                 if role == "coordinator", ["app-connect", "github-connect", "github-connection"].contains(command),
                    let target = result["url"] as? String {
                     // The browser receives the one-use ticket. Never save or display it.
@@ -248,7 +369,13 @@ struct NativeConnection: Identifiable {
 
 extension NativePanelModel {
     var guideURL: URL {
-        URL(string: "https://github.com/rx1223/sparemill" + (chinese ? "/blob/main/README.zh-CN.md" : "#readme"))!
+        let section = role == "runner" ? t("share-a-computer", "员工怎样共享") : t("set-up-the-coordinator", "管理员只需设置一次")
+        let page = chinese ? "/blob/main/README.zh-CN.md" : "/blob/main/README.md"
+        return URL(string: "https://github.com/rx1223/sparemill\(page)#\(section)")!
+    }
+
+    var videoURL: URL {
+        URL(string: "https://rx1223.github.io/sparemill/watch/\(chinese ? "zh" : "en")/#t=\(role == "runner" ? 32 : 4)")!
     }
 
     var connections: [NativeConnection] {
@@ -266,9 +393,14 @@ struct NativeConnectionRow: View {
     let details: String
     @State private var confirming = false
     private var runner: Bool { model.role == "runner" }
+    private var upstreamPaused: Bool { !runner && item.record["github_paused"] as? Bool == true }
 
     private var status: String {
         if item.draining { return model.t("Disconnecting after cleanup", "回收后断开") }
+        if upstreamPaused {
+            return item.paused ? model.t("Repository and GitHub connection paused", "仓库和 GitHub 连接均已暂停")
+                               : model.t("Blocked by paused GitHub connection", "GitHub 连接已暂停，暂不派单")
+        }
         if item.paused { return item.busy ? model.t("Pausing after this job", "当前任务完成后暂停") : model.t("Paused", "已暂停") }
         if item.busy { return model.t("In use", "使用中") }
         if runner {
@@ -280,7 +412,7 @@ struct NativeConnectionRow: View {
             default: return model.t("Checking connection", "正在检查连接")
             }
         }
-        if item.record["pool_id"] as? String == "none" { return model.t("Waiting for pool", "等待分配设备池") }
+        if item.record["pool_id"] as? String == "none" { return model.t("Waiting for pool", "等待分配 Runner 池") }
         return model.t("Enabled", "已启用")
     }
 
@@ -307,10 +439,19 @@ struct NativeConnectionRow: View {
                         model.connectionAction("switch", item)
                     }
                 }
-                Button(item.paused ? model.t("Resume", "恢复") : model.t("Pause", "暂停")) {
-                    model.connectionAction(item.paused ? "resume" : "pause", item)
+                if upstreamPaused {
+                    Button(model.t("Manage Connection…", "管理连接…")) { model.navigate(.github) }
+                } else {
+                    Button(item.paused ? model.t("Resume", "恢复") : model.t("Pause", "暂停")) {
+                        model.connectionAction(item.paused ? "resume" : "pause", item)
+                    }
                 }
                 Menu {
+                    if upstreamPaused {
+                        Button(item.paused ? model.t("Resume repository only", "仅恢复仓库") : model.t("Pause repository", "暂停仓库")) {
+                            model.connectionAction(item.paused ? "resume" : "pause", item)
+                        }
+                    }
                     Button(model.t("Disconnect…", "断开连接…"), role: .destructive) { confirming = true }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .menuStyle(.borderlessButton).fixedSize()
@@ -333,6 +474,19 @@ struct NativeConnectionRow: View {
     }
 }
 
+#if SPAREMILL_RUNNER
+private struct ResourcesSidebarLabel: View {
+    @ObservedObject var edits: RunnerResourceEdits
+    let chinese: Bool
+    var body: some View {
+        let item = NativeSection.resources
+        Label(item.title(chinese), systemImage: item.symbol)
+            .badge(edits.hasChanges ? Text("●") : nil)
+            .accessibilityValue(edits.hasChanges ? (chinese ? "未保存" : "Unsaved changes") : "")
+    }
+}
+#endif
+
 private struct DesktopRoot: View {
     @ObservedObject var model: NativePanelModel
 
@@ -350,20 +504,42 @@ private struct DesktopRoot: View {
         NavigationSplitView {
             List(selection: selection) {
                 Section(model.role == "runner" ? model.t("This Mac", "这台 Mac") : model.t("Workspace", "工作区")) {
-                    rows(model.role == "runner" ? [.overview, .resources, .connection] : [.overview, .jobs])
+                    #if SPAREMILL_RUNNER
+                    rows([.overview])
+                    ResourcesSidebarLabel(edits: model.runnerEdits, chinese: model.chinese).tag(NativeSection.resources)
+                    rows([.connection])
+                    #else
+                    rows([.overview, .jobs])
+                    #endif
                 }
                 if model.role == "coordinator" {
-                    Section(model.t("Access", "访问管理")) { rows([.github, .repository, .pools, .devices]) }
+                    Section(model.t("Management", "管理")) { rows([.github, .repository, .pools, .devices]) }
                 }
                 Section(model.t("Settings", "设置")) { rows([.general, .updates]) }
             }
             .listStyle(.sidebar)
-            .alert(model.t("Discard repository changes?", "放弃未保存的仓库修改？"), isPresented: $model.showDiscard) {
+            .alert(model.role == "runner" ? model.t("Clear the invitation?", "清除已填写的邀请？") :
+                model.t("Discard repository changes?", "放弃未保存的仓库修改？"), isPresented: $model.showDiscard) {
                 Button(model.t("Keep Editing", "继续编辑"), role: .cancel) {}
                 Button(model.t("Discard Changes", "放弃修改"), role: .destructive) { model.discardAndNavigate() }
             } message: {
-                Text(model.t("Stay on this page to verify and save your settings first.", "可留在本页，先验证并保存设置。"))
+                Text(model.role == "runner"
+                     ? model.t("Leaving clears the invitation code. The device name and address will stay in this window.", "离开将清除邀请码。此窗口会保留设备名称和地址。")
+                     : model.t("Changes to this repository will be lost, including any token you entered.", "将丢弃此仓库的未保存修改，包括刚输入的令牌。"))
             }
+            #if SPAREMILL_RUNNER
+            .alert(model.t("Use your new limits?", "使用修改后的资源设置？"), isPresented: $model.showStartChoice) {
+                if model.canSaveAndStart {
+                    Button(model.t("Save and Start", "保存并开始")) { model.resolveStart(save: true) }
+                }
+                Button(model.t("Use Saved Settings", "使用原设置")) { model.resolveStart(save: false) }
+                Button(model.t("Cancel", "取消"), role: .cancel) { model.resolveStart(save: nil) }
+            } message: {
+                Text(model.canSaveAndStart
+                     ? model.t("Resources & Schedule has unsaved changes. Using saved settings leaves the draft for later.", "资源与时段有未保存的修改。使用原设置会保留草稿。")
+                     : model.t("Review the invalid or conflicting settings in Resources & Schedule, or start with the last saved settings.", "请先到「资源与时段」检查无效或冲突的设置，或按原设置开始共享。"))
+            }
+            #endif
             .navigationSplitViewColumnWidth(min: 162, ideal: 205, max: 260)
         } detail: {
             VStack(alignment: .leading, spacing: 0) {
@@ -392,6 +568,23 @@ private struct DesktopRoot: View {
                     .padding(12)
                     Divider()
                 }
+                #if !SPAREMILL_RUNNER
+                if let changed = model.externalRepository {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(model.t("The repository changed elsewhere. Your draft is still here.", "其他窗口或命令行切换了仓库，当前草稿已保留。"))
+                        HStack {
+                            Button(model.t("Return to ", "返回 ") + (model.status["repository"] as? String ?? "")) {
+                                model.resumeEditingRepository()
+                            }.disabled(model.busy)
+                            Button(model.t("Discard and switch…", "放弃草稿并切换…"), role: .destructive) {
+                                model.discardForExternalChange()
+                            }
+                            Text(changed).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                        }
+                    }.padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    Divider()
+                }
+                #endif
                 if model.status.isEmpty && model.errorMessage.isEmpty {
                     ProgressView(model.t("Connecting…", "正在连接…")).frame(maxWidth: .infinity, maxHeight: .infinity)
                 } else if model.section == .updates {
@@ -407,17 +600,11 @@ private struct DesktopRoot: View {
                         LoginSettings(model: model)
                         Section(model.t("About", "关于")) {
                             LabeledContent(model.t("Version", "版本"), value: model.version)
-                            Button(model.t("Software Updates…", "软件更新…")) { model.navigate(.updates) }
-                            Link(model.t("Quick start on GitHub", "在 GitHub 查看上手指南"),
-                                 destination: model.guideURL)
+                            Link(model.t("Quick start guide", "上手指南"), destination: model.guideURL)
+                            Link(model.t("Watch the walkthrough", "观看上手演示"), destination: model.videoURL)
                         }
                         Section {
                             Label(model.t("Closing this window keeps SpareMill running in the menu bar.", "关闭窗口后，余力仍会在菜单栏运行。"), systemImage: "menubar.rectangle")
-                            if model.role == "runner" {
-                                Button(model.t("Resources & Schedule…", "资源与时段…")) { model.navigate(.resources) }
-                            } else {
-                                Button(model.t("Devices & Invitations…", "设备与邀请…")) { model.navigate(.devices) }
-                            }
                         }
                     }.formStyle(.grouped)
                 } else {
@@ -425,6 +612,7 @@ private struct DesktopRoot: View {
                     NativeRunnerView(model: model, section: model.section)
                     #else
                     NativeCoordinatorView(model: model, section: model.section)
+                        .disabled(model.externalRepository != nil)
                     #endif
                 }
             }
@@ -432,26 +620,28 @@ private struct DesktopRoot: View {
             .disabled(model.preparingRestart)
             .navigationTitle(model.section.title(model.chinese))
             .toolbar {
-                ToolbarItem(placement: .primaryAction) {
-                    HStack(spacing: 8) {
-                        if model.performingAction {
-                            ProgressView().controlSize(.small)
-                            Text(model.workLabel).font(.callout)
-                        } else if let date = model.lastUpdated, !model.disconnected {
-                            Text(date, format: .dateTime.hour().minute().second()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                .help(model.t("Last local status update", "上次刷新本机状态"))
-                        }
-                        Button { model.refresh(manual: true) } label: {
-                            if model.manualRefresh {
+                if model.section != .general && model.section != .updates {
+                    ToolbarItem(placement: .primaryAction) {
+                        HStack(spacing: 8) {
+                            if model.performingAction {
                                 ProgressView().controlSize(.small)
-                            } else {
-                                Label(model.t("Refresh", "刷新"), systemImage: "arrow.clockwise")
+                                Text(model.workLabel).font(.callout)
+                            } else if let date = model.lastUpdated, !model.disconnected {
+                                Text(date, format: .dateTime.hour().minute().second()).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                    .help(model.t("Last local status update", "上次刷新本机状态"))
                             }
+                            Button { model.refresh(manual: true) } label: {
+                                if model.manualRefresh {
+                                    ProgressView().controlSize(.small)
+                                } else {
+                                    Label(model.t("Refresh", "刷新"), systemImage: "arrow.clockwise")
+                                }
+                            }
+                            .disabled(model.refreshing || model.performingAction)
+                            .accessibilityLabel(model.t("Refresh status", "刷新状态"))
+                            .keyboardShortcut("r", modifiers: .command)
+                            .help(model.t("Refresh status", "刷新状态"))
                         }
-                        .disabled(model.refreshing || model.performingAction)
-                        .accessibilityLabel(model.t("Refresh status", "刷新状态"))
-                        .keyboardShortcut("r", modifiers: .command)
-                        .help(model.t("Refresh status", "刷新状态"))
                     }
                 }
             }
@@ -466,17 +656,19 @@ private struct NativeUpdates: View {
     var body: some View {
         let state = model.datasets["updates"] ?? [:]
         let checking = state["busy"] as? Bool == true
-        let available = state["available"] as? Bool == true
+        let switching = (state["version"] as? String).map { $0 != model.version } ?? false
+        let available = !switching && state["available"] as? Bool == true
         let staged = state["staged"] as? Bool == true
         let postponed = state["postponed"] as? Bool == true
         let limited = state["rate_limited"] as? Bool == true
         let automatic = state["automatic"] as? Bool == true
+        let candidate = state["candidate"] as? String ?? ""
         Form {
             Section(model.t("Software Updates", "软件更新")) {
                 LabeledContent(model.t("Installed version", "已安装版本"), value: model.version)
                 Link(model.t("SpareMill releases on GitHub", "在 GitHub 查看余力发布记录"),
                      destination: URL(string: "https://github.com/rx1223/sparemill/releases")!)
-                Toggle(model.t("Automatically check for updates", "自动检查更新"), isOn: Binding(get: { automatic }, set: { model.perform("update-auto", ["enabled": String($0)]) }))
+                Toggle(model.t("Automatically update when idle", "空闲时自动更新"), isOn: Binding(get: { automatic }, set: { model.perform("update-auto", ["enabled": String($0)]) }))
                     .disabled(!available || model.busy)
                 if staged, let target = state["target"] as? String, !target.isEmpty {
                     LabeledContent(model.t("Ready to install", "待安装版本"), value: target)
@@ -493,7 +685,12 @@ private struct NativeUpdates: View {
                         .fixedSize()
                         .disabled(!available || checking || model.busy)
                     } else {
-                        Button(model.t("Check for Updates", "检查更新")) { model.perform("update-check") }
+                        if !candidate.isEmpty && !checking {
+                            Button(model.t("Install When Idle", "空闲时安装")) {
+                                model.perform("update-install", ["version": candidate])
+                            }.buttonStyle(.borderedProminent).disabled(!available || limited || model.busy)
+                        }
+                        Button(model.t("Check for Updates", "检查更新")) { model.perform("update-probe") }
                             .fixedSize()
                             .disabled(!available || checking || limited || model.busy)
                     }
@@ -504,11 +701,22 @@ private struct NativeUpdates: View {
                 if let next = state["next_check"] as? String, !next.isEmpty {
                     let label = !automatic ? model.t("Check again after", "可再次检查时间")
                         : limited ? model.t("Automatic retry", "自动重试时间") : model.t("Next check", "下次检查")
-                    LabeledContent(label, value: next)
+                    LabeledContent(label, value: String(next.prefix(16)))
                 }
-                if available {
-                    Text(model.t("Check shortly after launch and about every six hours. A reminder appears at the bottom right when an update is ready. After jobs and cleanup finish, you have 20 seconds to postpone the restart. Your sharing or pause state is preserved.",
-                                 "开启后，应用会在启动不久后检查，此后约每 6 小时检查一次。新版就绪时屏幕右下角会弹出提醒。任务及清理结束后有 20 秒可选择推迟重启，更新后恢复原先的共享或暂停状态。"))
+                if switching {
+                    Text(model.t("Update controls will be available once the background service finishes upgrading.",
+                                 "后台服务升级完成后即可操作软件更新。")).foregroundStyle(.secondary)
+                } else if available {
+                    if automatic {
+                        Text(model.t("Checks on launch and about every six hours. You have 20 seconds to postpone an idle restart.",
+                                     "启动后及此后约每 6 小时自动检查。空闲重启前有 20 秒可推迟。"))
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
+                    Text(model.role == "runner"
+                         ? model.t("Installation pauses new jobs on this Mac. After jobs and cleanup finish, Runner restarts and restores your sharing preference.",
+                                   "安装时本机暂停接新任务。任务和清理完成后，共享端会重启并恢复原来的共享状态。")
+                         : model.t("Installation pauses new assignments across all repositories. Coordinator restarts after jobs and cleanup finish.",
+                                   "安装时所有仓库暂停派发新任务。任务和清理完成后，管理端会重启。"))
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     Text(model.t("Automatic updates are unavailable in this build. Download the latest Mac app from GitHub.",
@@ -553,7 +761,6 @@ final class NativePanelWindow: NSObject, NSWindowDelegate {
 // whether it may accept a specific job or contact another team.
 struct RunnerCapacitySection: View {
     @ObservedObject var model: NativePanelModel
-    var settings = false
 
     private func t(_ en: String, _ zh: String) -> String { model.t(en, zh) }
     private func gib(_ mib: Int) -> String {
@@ -579,7 +786,7 @@ struct RunnerCapacitySection: View {
                     LabeledContent(t("Smart Sharing limit", "智能共享上限"), value: "\(cpu) vCPU · \(gib(memory)) GiB")
                     Text(t("Live capacity appears when sharing starts.", "开始共享后会显示实时可用资源。"))
                         .font(.callout).foregroundStyle(.secondary)
-                } else if !settings && !full {
+                } else if !full {
                     LabeledContent {
                         Text(t("\(number("shareable_cpu")) of \(number("total_cpu")) cores available", "\(number("total_cpu")) 核中还可用 \(number("shareable_cpu")) 核")).monospacedDigit()
                     } label: { Label(t("CPU available to share", "还可共享的 CPU"), systemImage: "cpu") }
@@ -588,9 +795,7 @@ struct RunnerCapacitySection: View {
                     } label: { Label(t("Memory available to share", "还可共享的内存"), systemImage: "memorychip") }
                 }
                 if let info, !inactive { estimate(info) }
-                if !settings {
-                    Button(t("Resource settings…", "资源设置…")) { model.navigate(.resources) }
-                }
+                Button(t("Resources & Schedule…", "资源与时段…")) { model.navigate(.resources) }
             } else {
                 Text(t("Couldn’t read Mac capacity. Try refreshing.", "暂时无法读取本机容量，请刷新重试。"))
                     .foregroundStyle(.secondary)
@@ -599,6 +804,7 @@ struct RunnerCapacitySection: View {
     }
 
     @ViewBuilder private func smartCapacity(_ smart: [String: Any]) -> some View {
+        let hasWarm = (LocalRunnerActivity(model.status["local_activity"])?.warmVMs ?? 0) > 0
         let limit = "\(smart["max_cpus"] as? Int ?? 0) vCPU · \(gib(smart["max_memory_mib"] as? Int ?? 0)) GiB"
         let offer = "\(smart["cpus"] as? Int ?? 0) vCPU · \(gib(smart["memory_mib"] as? Int ?? 0)) GiB"
         LabeledContent {
@@ -606,7 +812,7 @@ struct RunnerCapacitySection: View {
         } label: { Label(t("Smart Sharing limit", "智能共享上限"), systemImage: "slider.horizontal.3") }
         LabeledContent {
             Text(offer).monospacedDigit().fontWeight(.medium)
-        } label: { Label(t("Available now", "当前可用"), systemImage: "gauge.with.dots.needle.50percent") }
+        } label: { Label(hasWarm ? t("Free outside Warm Pool", "预热池外可用") : t("Available now", "当前可用"), systemImage: "gauge.with.dots.needle.50percent") }
         if let reason = model.status["sharing_reason"] as? String, !reason.isEmpty {
             Label(reason, systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
         }
@@ -632,11 +838,15 @@ struct RunnerCapacitySection: View {
             LabeledContent {
                 Text("\(extra)").fontWeight(.semibold).monospacedDigit()
             } label: {
-                Label(t("Additional VMs", "还可开启"), systemImage: "square.stack.3d.up")
+                Label(t("New VMs at \(cpu) vCPU · \(mem) GiB each", "按每台 \(cpu) 核、\(mem) GiB 估算可新建"), systemImage: "square.stack.3d.up")
             }
-            Text(t("Estimate at \(cpu) vCPU and \(mem) GiB per VM using saved limits. Actual jobs and sharing hours may differ.",
-                   "按已保存的上限和每台 \(cpu) 核、\(mem) GiB 估算，实际接单还取决于任务规格和共享时段。"))
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let local = LocalRunnerActivity(model.status["local_activity"]), local.warmVMs > 0 {
+                Text(local.warmReady > 0
+                    ? t("\(local.warmReady) prewarmed and ready. Eligible jobs can reuse these VMs or reclaim their slots.",
+                        "另有 \(local.warmReady) 台预热就绪。符合条件的任务可直接复用或回收其名额。")
+                    : t("Warm Pool is preparing VMs within your sharing limits.", "预热池正在使用共享额度准备虚拟机。"))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
         if !known {
             Label(t("Can’t verify free space on the Multipass volume. Check that the drive is connected.",
@@ -647,10 +857,7 @@ struct RunnerCapacitySection: View {
             if limit == "load" {
                 Text(t("Smart Sharing will accept new jobs when the load drops. Running jobs keep their resources.",
                        "负载恢复后会自动接单。正在运行的任务保留原来的资源。"))
-            } else if let local = LocalRunnerActivity(model.status["local_activity"]), local.warmVMs > 0 {
-                Text(t("Warm Pool uses part of your capacity. A matching job can use a ready VM without another slot.",
-                       "预热池已占用部分共享额度。匹配的任务可直接使用就绪的虚拟机，无需额外并发名额。"))
-            } else if limit == "parallel" {
+            } else if limit == "parallel" && (LocalRunnerActivity(model.status["local_activity"])?.warmVMs ?? 0) == 0 {
                 Text(t("At the parallel VM limit. Another VM can start after cleanup.",
                        "已达到并发上限，回收完成后才能再开虚拟机。"))
             } else if (limit == "cpu" || limit == "memory") && model.status["sharing_reason"] == nil {

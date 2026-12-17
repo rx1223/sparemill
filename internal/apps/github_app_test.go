@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"html"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -211,6 +212,56 @@ func requireAppConnected(t *testing.T, c *control) savedConfiguration {
 		t.Fatal("wrong installation saved")
 	}
 	return cfg
+}
+
+func TestPATSwitchRequestsOnlySavedFallbackPermissions(t *testing.T) {
+	mockAppFlow(t)
+	for _, tc := range []struct {
+		name                      string
+		smart, variables, preview bool
+	}{
+		{"base", false, false, false},
+		{"workflow preview only", false, false, true},
+		{"smart", true, false, false},
+		{"variables", false, true, false},
+		{"both saved", true, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := appFlowPanel(t, t.TempDir())
+			c.settings.Repository, c.settings.AuthMode, c.settings.GitHubToken = "team/build", "pat", appTestPAT
+			c.settings.SmartFallback, c.settings.HostedFallback = tc.smart, tc.variables
+			fields := map[string]string{"repository": "team/build", "workflow_read": fmt.Sprint(tc.preview),
+				"smart_fallback_permissions": "true", "variables_write": "true"}
+			result, err := c.DesktopAction(c.ctx, "app-connect", fields, "en")
+			requireOK(t, err)
+			w := runnerRequest(c, "GET", result.(map[string]string)["url"], nil)
+			match := regexp.MustCompile(`name="manifest" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
+			if len(match) != 2 {
+				t.Fatal("missing GitHub manifest")
+			}
+			var manifest struct {
+				Permissions map[string]string `json:"default_permissions"`
+			}
+			requireOK(t, json.Unmarshal([]byte(html.UnescapeString(match[1])), &manifest))
+			want := map[string]string{"administration": "write", "actions": "write"}
+			if tc.smart {
+				want["statuses"] = "write"
+			}
+			if tc.smart || tc.preview {
+				want["contents"] = "read"
+			}
+			if tc.variables {
+				want["actions_variables"] = "write"
+			}
+			if !maps.Equal(manifest.Permissions, want) {
+				t.Fatalf("permissions = %v, want %v", manifest.Permissions, want)
+			}
+			fields["repository"] = "team/other"
+			if _, err := c.DesktopAction(c.ctx, "app-connect", fields, "en"); err == nil {
+				t.Fatal("another repository could inherit this PAT repository’s settings")
+			}
+		})
+	}
 }
 
 func TestGitHubAppManifestJITAndExplicitPATSwitch(t *testing.T) {

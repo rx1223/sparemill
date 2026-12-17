@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -218,5 +219,82 @@ func TestRunnerLoginRespectsUpdateAndTimer(t *testing.T) {
 	loginAction(t, p, "pause", nil)
 	if a.prefs.ShareAtLogin || a.resumePendingLocked() {
 		t.Fatal("manual pause retained consent")
+	}
+}
+
+func TestRunnerAutomaticResumeRetryAndCancel(t *testing.T) {
+	for _, mode := range []string{"login", "update"} {
+		t.Run(mode, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("PATH", dir)
+			probe := filepath.Join(dir, "multipass")
+			requireOK(t, os.WriteFile(probe, []byte("#!/bin/sh\nexit 1\n"), 0700))
+			ctx, cancel := context.WithCancel(context.Background())
+			started := make(chan error, 1)
+			a := &runnerApp{ctx: ctx, dir: dir, connection: "unreachable",
+				prefs: runnerPrefs{Token: "test", CoordinatorURL: "https://example.invalid", ShareAtLogin: true},
+				host: runnerHost{run: func(ctx context.Context, cfg worker.Config, _ worker.Client, _ func(worker.Status)) error {
+					started <- cfg.OnReady()
+					<-ctx.Done()
+					return nil
+				}}}
+			defer func() { cancel(); a.wg.Wait() }()
+			p := &runnerPanel{app: a}
+			queue := func() {
+				if mode == "login" {
+					loginAction(t, p, "login-start", nil)
+				} else {
+					requireOK(t, p.ResumeAfterUpdate())
+				}
+			}
+			queue()
+			if state := p.MenuState(); !state.ResumePending || state.ResumeRetryAt != nil || state.Label != "等待自动恢复共享" {
+				t.Fatal("new resume not distinguished from a manual pause", state)
+			}
+			if _, err := p.DesktopAction(ctx, "retry-resume", nil, "en"); err == nil {
+				t.Fatal("unavailable runtime reported as running")
+			}
+			state := p.MenuState()
+			if !state.ResumePending || state.ResumeRetryAt == nil || time.Until(*state.ResumeRetryAt) < 25*time.Second ||
+				!state.CanPause || !state.CanStart || state.CanSetTimer || state.Label != "等待重试恢复共享" {
+				t.Fatal("expected a cancellable retry", state)
+			}
+			s, _ := p.DesktopSnapshot("en")
+			data, err := json.Marshal(s)
+			requireOK(t, err)
+			var view struct {
+				Pending bool       `json:"resume_pending"`
+				Retry   *time.Time `json:"resume_retry_at"`
+				Reason  string     `json:"resume_reason"`
+			}
+			requireOK(t, json.Unmarshal(data, &view))
+			if !view.Pending || view.Retry == nil || !view.Retry.Equal(*state.ResumeRetryAt) ||
+				!strings.Contains(view.Reason, "Multipass") || strings.Contains(view.Reason, "30") {
+				t.Fatal("desktop did not receive the retry deadline and a separate cause", view)
+			}
+			loginAction(t, p, "cancel-resume", nil)
+			if state = p.MenuState(); state.ResumePending || state.ResumeRetryAt != nil || state.CanPause ||
+				!state.ShareAtLogin || !a.prefs.ShareAtLogin || a.status.Message != "" || state.Label != "已暂停" {
+				t.Fatal("cancelling this attempt changed consent or retained the warning", state)
+			}
+			requireOK(t, os.WriteFile(probe, []byte("#!/bin/sh\necho '{\"list\":[]}'\n"), 0700))
+			if _, pending := a.nextResumeLocked(); pending || p.SharingFromMenu("retry-resume") == nil || a.phase != "" {
+				t.Fatal("a cancelled attempt can still start sharing after recovery")
+			}
+			// A subsequent login or update can still resume. Retrying now
+			// bypasses the backoff and consumes that new request exactly once.
+			queue()
+			a.delayResume(context.DeadlineExceeded)
+			requireOK(t, p.SharingFromMenu("retry-resume"))
+			select {
+			case err := <-started:
+				requireOK(t, err)
+			case <-time.After(3 * time.Second):
+				t.Fatal("immediate retry did not start the worker")
+			}
+			if state = p.MenuState(); state.ResumePending || !state.CanSetTimer || !a.prefs.ShareAtLogin {
+				t.Fatal("pending state survived a successful start")
+			}
+		})
 	}
 }

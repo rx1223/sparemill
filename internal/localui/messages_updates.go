@@ -1,7 +1,10 @@
 package localui
 
 var updateEnglish = map[string]string{
-	"更新检查暂时受限。":                                   "Update checks are temporarily rate limited.",
+	"安装 v%s 需要 macOS 授权。点「空闲时安装」并按系统提示确认。": "macOS approval is required for v%s. Select Install When Idle and confirm the system prompt.",
+	"可用版本已变更，请重新检查更新。":                     "The available version changed. Check for updates again.",
+	"有可用更新 v%s。": "Update v%s is available.",
+	"更新检查暂时受限。":  "Update checks are temporarily rate limited.",
 	"无法保存重试时间，退出应用后可能需要再次等待。":                     "Could not save the retry time. You may need to wait again after reopening the app.",
 	"更新清单与该版本的安装文件不匹配":                            "The update manifest does not match this release. No update was installed.",
 	"正在检查 GitHub 上的 SpareMill 更新…":                "Checking GitHub for SpareMill updates…",

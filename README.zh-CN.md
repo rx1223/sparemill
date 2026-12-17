@@ -5,7 +5,7 @@
 **用办公电脑的空闲资源运行 GitHub Actions。** 员工自己决定共享多少 CPU 和内存，也可以随时暂停接单。团队自托管的 **Coordinator** 将可信私库的任务分配给已配对设备。每台电脑上的 **Runner** 为每个任务新建 Ubuntu 24.04 虚拟机，结束后回收虚拟机和磁盘。
 
 > [!NOTE]
-> **[余力 v0.23.0](https://github.com/rx1223/sparemill/releases/tag/v0.23.0)** 新增可选的[智能调度](#智能调度)。Coordinator 根据排队任务和设备余量选择设备、分配新虚拟机的 CPU 和内存。明确指定的任务规格和运行中的虚拟机保持不变。
+> **[余力 v0.24.0](https://github.com/rx1223/sparemill/releases/tag/v0.24.0)** 简化了两个 Mac 应用的设置。现在可单独修复团队配对，在撤销设备前查看受影响的任务，并自行决定何时安装[软件更新](#mac-软件自动更新)。
 
 ## Mac 快速上手
 
@@ -53,11 +53,11 @@ jobs:
 
 | 我想做什么 | macOS | Linux |
 | --- | --- | --- |
-| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-linux-x64.tar.gz) |
-| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-linux-x64.tar.gz) |
+| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-linux-x64.tar.gz) |
+| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.23.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
+> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.24.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
 
 在 macOS 14 或更高版本上，运行共享端安装包，或解压管理端并将应用拖到「应用程序」。从「应用程序」打开 **SpareMill Runner（余力共享端）** 或 **SpareMill Coordinator（余力管理端）**。访达中的名称跟随系统语言。关闭窗口后，可从菜单栏重新打开。
 
@@ -84,10 +84,11 @@ jobs:
 
 在任一 App 中选择「软件更新 → 检查更新」。配对前就能检查，无需登录 GitHub 或提供令牌。从 v0.19.0 开始，每次只请求一份 [GitHub Pages 静态清单](https://rx1223.github.io/sparemill/)，安装文件仍从 [GitHub Releases](https://github.com/rx1223/sparemill/releases) 下载。
 
-- **自动检查更新**默认关闭，每个 App 单独保留偏好。如 macOS 需要管理员授权，请点「检查更新」打开系统提示。
+- **从 Mac 版 v0.24.0 开始**　「检查更新」只查询新版。点「空闲时安装」后，Runner 暂停本机接单，Coordinator 暂停给所有仓库派单。各自的任务和清理工作完成后才会重启。「空闲时自动更新」沿用原有自动更新偏好。
+- 自动更新默认关闭，每个 App 单独保留偏好。安装时如 macOS 需要管理员授权，请按系统提示操作。
 - **检查时间**。开启自动检查时立即检查一次。之后每次启动先随机等待 15–120 秒，后续间隔为 6 小时至 6 小时 30 分钟。「软件更新」显示本地时间。遇到限流时，应用会按服务器给出的时间再随机多等片刻，未给出时间则逐步延长间隔。重开应用仍会保留等待时间。关闭自动检查后，界面只提示何时可以再次手动检查。
 - **v0.17.0 及更早版本**仍需手动重启一次。看到新版已准备好的提示后，等任务完成，从菜单栏退出 App，再从「应用程序」重新打开。只关闭窗口会让 App 继续在后台运行。重新打开后，App 会等旧版后台服务空闲再切换版本。如果升级前正在共享，请在升级后重新开启共享。
-- **从 v0.18.0 开始支持智能更新**。手动或自动检查发现并验证新版后，空闲的 App 会自动重启。如有任务正在运行，共享端会暂停在本机接新任务，管理端会暂停分配所有仓库的新任务。两个 App 都会等各自的任务和虚拟机清理工作全部完成后再重启。
+- **v0.18.0 至 v0.23.0** 的手动和自动检查都可能触发更新。共享端会暂停在本机接新任务，管理端会暂停分配所有仓库的新任务。两个 App 都会等各自的任务和虚拟机清理工作全部完成后再重启。
 - **从 v0.20.0 开始**，资源或仓库设置有未保存的修改时，自动重启会暂缓，关闭窗口后也一样。保存或还原后，应用会重新检查是否空闲。
 - **从 v0.21.0 开始**，新版下载并验证通过后，屏幕右下角会弹出更新提醒。App 空闲后开始 20 秒倒计时，可点「立即更新」跳过倒计时，或点「稍后」推迟重启。
 - **需要继续接单时**，点提醒中的「稍后」或「软件更新」中的「推迟重启」。方便时再点「软件更新 → 空闲时重启」。这只影响本次更新。如果手动退出，已准备好的更新仍可在退出时安装，需要自行重新打开 App。
@@ -149,13 +150,13 @@ Runner 核验克隆机后才传入一次性凭据，任务结束后删除该 VM 
 
 | 要做什么 | 在 Mac 上操作 |
 | --- | --- |
-| 加入其他团队 | 点「添加管理端…」，粘贴完整邀请并核对主机，原有配对会保留。若已开启共享，新团队可立即派单。定时暂停期间，请先等它结束，或选择「取消定时恢复并保持暂停」。 |
+| 加入其他团队 | 点「添加管理端…」，粘贴完整邀请并核对主机，原有配对会保留。若已开启共享，新团队可立即派单。请先等定时暂停结束。改为无限期暂停也会关闭「登录后自动共享」。 |
 | 暂停一个团队 | 点对应地址旁的「暂停」。点击「恢复」后，本机开启共享时该团队就能派单。要暂停所有团队，请用「概览 → 暂停共享」。 |
 | 切换主连接 | 点「设为主连接」。其他已启用的团队仍能派单，当前任务继续由原管理端负责。 |
 | 退出一个团队 | 选择「… → 断开连接…」并确认。共享端停止从这个团队接新任务，等现有任务和清理工作结束后移除本机配对。重新加入需要新邀请。 |
-| 修复主连接 | 暂停本机共享，等当前任务完成，再选择「重新配对主连接…」。这会替换主连接配对。 |
+| 修复配对 | 从 v0.24.0 开始，只需暂停对应团队，等清理完成后点「重新配对…」，使用新邀请，准备好时点「恢复」。其他团队可继续接单。使用 v0.23.0 时，先将该团队设为主连接，暂停本机共享，等清理完成后点「重新配对主连接…」。 |
 
-**单独撤销远端授权。** 管理员可在原管理端打开「设备与邀请 → … → 撤销设备访问… → 撤销」。撤销设备会影响该管理端下的所有仓库。
+**单独撤销远端授权。** 撤销可能中断该管理端所有仓库在此设备上运行的任务。如果是计划下线，请先在共享端暂停共享，等清理完成后，再到原管理端打开「设备与邀请 → … → 撤销设备访问…」并确认。重新加入需要新邀请。
 
 ![Runner 的团队连接面板，显示已隐藏的邀请、目标主机以及两种配对选项](docs/images/runner-invitation-zh.png)
 
@@ -183,7 +184,7 @@ Mac 一体包内含 Multipass 1.17.2，组件可离线安装。检测到现有�
 3. **邀请团队设备。** 在 Mac 上打开「设备与邀请 → 邀请设备…」，在浏览器面板中打开「邀请员工设备」。填写公司内网或 VPN 能访问的设备 API HTTPS 地址。使用 Tailscale 的团队也可以直接配置 Serve 或检测已有地址。输入人数（1–50），或每行填写一位同事的名称。将每份邀请私下发给对应的同事。每份邀请在 10 分钟内限用一次，重启管理端后仍保留原有效期。可单独补发或撤销邀请，也可逐台撤销已配对设备。
 4. **允许设备接单。** [分配 Runner 池](#分配-runner-池)。新仓库默认为「无设备」，升级前已连接的仓库保留「所有设备」的接单范围。
 
-**在 Mac 上确认接单能力。** 选中仓库，打开「概览 → 满足默认任务规格的设备」。这里统计指定 Runner 池中能接默认规格任务的设备数，一台设备可能运行多台虚拟机。数量为零时，先看下方原因，再到「设备与邀请」逐台查看。在「任务」可按工作流、设备、任务 ID 或结果搜索。修改仓库设置后，先点「验证并保存」再切换仓库。
+**在 Mac 上确认接单能力。** 选中仓库，打开「概览 → 满足默认任务规格的设备」。开启智能调度后，「满足最低规格的设备」统计指定 Runner 池中能接最低规格任务的设备数。一台设备可能运行多台虚拟机。数量为零时，先看下方原因，再到「设备与邀请」逐台查看。在「任务」可按工作流、设备、任务 ID 或结果搜索。修改仓库设置后，先点「验证并保存」再切换仓库。
 
 <details>
 <summary>配置公司网络地址，或在同一台电脑试跑</summary>
@@ -391,7 +392,7 @@ runs-on: sparemill
 
 ### 智能调度
 
-在 Coordinator v0.23.0 中打开「仓库 → 任务默认设置 → 智能调度」，再点「验证并保存」。此功能按仓库开启，默认关闭。继续使用 `runs-on: sparemill` 或已有的[智能兜底](#智能兜底)配置即可。单独开启智能调度不会启用 GitHub 托管。
+在 Coordinator v0.23.0 及以上版本 中打开「仓库 → 任务默认设置 → 智能调度」，再点「验证并保存」。此功能按仓库开启，默认关闭。继续使用 `runs-on: sparemill` 或已有的[智能兜底](#智能兜底)配置即可。单独开启智能调度不会启用 GitHub 托管。
 
 还没接入仓库时，可先打开「仓库 → 第一个仓库 → 智能调度」，或运行 `"$coord" configure --smart-scheduling=true`。即使首次同时勾选多个仓库，此设置也只对第一个仓库生效。
 
@@ -550,7 +551,7 @@ go build -o dist/sparemill-runner ./cmd/runner
 
 在 Mac 上运行 [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) 可验证邀请解析、设置冲突、仓库切换和重启判断。测试使用样例数据，不会替换已安装的应用。
 
-运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.23.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.23.0)。
+运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.24.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.24.0)。
 
 两个程序都支持 `--version`、`--no-browser` 和 `--data-dir`。使用 `--no-browser` 可只启动服务，不打开面板。无桌面的 Coordinator 可以通过 SSH 转发本地管理端口 8786，再在管理员浏览器里打开程序输出的本机会话入口。请妥善保管该地址。用户状态默认位于 macOS 的 `~/Library/Application Support/Local CI/` 或 Linux 的 `$XDG_CONFIG_HOME/Local CI/`（默认 `~/.config/Local CI/`）。配置使用仅当前账户可读写的文件，设备端只保存自己的凭据。管理员的 GitHub token 保存在 Coordinator 端。生产试点应使用公司管理的账户和加密磁盘。
 

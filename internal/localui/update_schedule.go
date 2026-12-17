@@ -35,6 +35,7 @@ func (u *desktopUpdates) stopScheduleLocked() {
 		u.next = nil
 	}
 	u.view.NextCheck = ""
+	u.nextAt = time.Time{}
 	if u.view.RateLimited {
 		u.view.RateLimited = false
 		u.view.Message = ""
@@ -57,6 +58,7 @@ func (u *desktopUpdates) scheduleLocked(delay time.Duration) {
 	} else if !u.view.Automatic {
 		return
 	}
+	u.nextAt = at
 	u.view.NextCheck = at.Local().Format(time.DateTime)
 	var timer *time.Timer
 	timer = time.AfterFunc(at.Sub(now), func() {
@@ -72,14 +74,18 @@ func (u *desktopUpdates) scheduleLocked(delay time.Duration) {
 	u.next = timer
 }
 
-func (u *desktopUpdates) finishScheduleLocked(limited *updatefeed.RateLimitError, canceled bool) {
+func (u *desktopUpdates) finishScheduleLocked(limited *updatefeed.RateLimitError, canceled bool, resumeAt time.Time) {
 	prev := u.backoff
 	if limited != nil {
 		u.backoff = prev.next(time.Now(), limited.RetryAt)
 	} else if !canceled {
 		u.backoff = updateBackoff{}
 	}
-	u.scheduleLocked(periodicDelay())
+	if !resumeAt.IsZero() && limited == nil {
+		u.scheduleLocked(time.Until(resumeAt))
+	} else {
+		u.scheduleLocked(periodicDelay())
+	}
 	if u.backoff != prev {
 		p := updatePreferences{Automatic: u.view.Automatic, updateBackoff: u.backoff}
 		if err := store.Save(u.prefsPath, p); err != nil && limited != nil {

@@ -23,10 +23,20 @@ func (c *control) MenuState() localui.MenuState {
 	}
 	state.Label = fmt.Sprintf("仓库 %s · %v", c.settings.Repository, arch)
 	active := c.engine.Active()
-	if c.hub != nil {
-		_, active = c.connections()
-	}
+	devices := len(c.reg.List())
 	state.ActiveWork = active
-	state.Detail = fmt.Sprintf("已配对 %d 台设备 · %d 个运行中租约", len(c.reg.List()), active)
+	state.Detail = fmt.Sprintf("已配对 %d 台设备 · %d 项活动任务", devices, active)
+	if c.hub != nil {
+		repos, total := c.connections()
+		state.ActiveWork = total
+		if len(repos) > 1 {
+			for _, repo := range repos {
+				if repo.Selected {
+					active = repo.Active
+				}
+			}
+			state.Detail = fmt.Sprintf("已配对 %d 台设备 · 当前仓库 %d 项 · 所有仓库 %d 项", devices, active, total)
+		}
+	}
 	return state
 }

@@ -166,7 +166,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if activeWork > 0 {
                 switch state["offer_state"] as? String {
                 case "waiting_for_load": detail.title = model.t("Smart Sharing is waiting for load to drop. Current jobs continue.", "智能共享正在等待负载回落，已有任务会继续完成。")
-                case "waiting_for_disk": detail.title = model.t("More VMs need free space. Open Local activity for details.", "磁盘空间不足，无法再开虚拟机。查看「本机运行状态」。")
+                case "waiting_for_disk": detail.title = model.t("More VMs need free space. Open Overview for details.", "磁盘空间不足，无法再开虚拟机。请查看「概览」。")
                 case "waiting_for_schedule": detail.title = model.t("Current jobs continue outside sharing hours.", "当前不在共享时段，已有任务会继续完成。")
                 case "waiting_for_idle": detail.title = model.t("Waiting for this Mac to be idle before taking more jobs.", "本机空闲后才会继续接单。")
                 case "waiting_for_power": detail.title = model.t("Plug in to accept more jobs.", "接通电源后才能继续接单。")
@@ -183,12 +183,26 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.title = activeWork > 0 && !disconnected ? String(activeWork) : ""
         }
         #endif
-        actions["start"]?.isEnabled = (state["can_start"] as? Bool) == true
-        actions["pause"]?.isEnabled = (state["can_pause"] as? Bool) == true
-        actions["pause-short"]?.isEnabled = (state["can_set_timer"] as? Bool) == true
-        actions["pause-hour"]?.isEnabled = (state["can_set_timer"] as? Bool) == true
-        actions["pause-tomorrow"]?.isEnabled = (state["can_set_timer"] as? Bool) == true
         #if SPAREMILL_RUNNER
+        let retry = state["resume_pending"] as? Bool == true
+        if retry, let raw = state["resume_retry_at"] as? String, let time = RunnerDate.parse(raw) {
+            status.title += " · " + time.formatted(date: .omitted, time: .standard)
+        }
+        let mayStart = state["can_start"] as? Bool == true
+        let mayPause = state["can_pause"] as? Bool == true
+        let timedPause = state["can_set_timer"] as? Bool == true
+        func offer(_ key: String, _ allowed: Bool) {
+            actions[key]?.isHidden = !allowed || disconnected
+            actions[key]?.isEnabled = allowed && !model.busy
+        }
+        offer("start", !retry && mayStart)
+        offer("retry-resume", retry && mayStart)
+        offer("cancel-resume", retry && mayPause)
+        offer("pause", !retry && mayPause)
+        actions["pause"]?.title = state["share_at_login"] as? Bool == true
+            ? model.t("Pause and turn off Share at Login", "保持暂停并关闭登录后自动共享")
+            : model.t("Pause until I resume", "暂停到手动恢复")
+        for key in ["pause-short", "pause-hour", "pause-tomorrow"] { offer(key, timedPause) }
         localActivity = disconnected ? nil : LocalRunnerActivity(state["local_activity"])
         // Lightweight menu responses do not carry a full overview snapshot.
         if state["status"] == nil, !model.status.isEmpty {
@@ -210,11 +224,8 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
                            ready: state["update_ready"] as? Bool == true, now: ProcessInfo.processInfo.systemUptime)
             refreshReminder()
         }
-        if model.busy {
-            for key in ["start", "pause", "pause-short", "pause-hour", "pause-tomorrow"] { actions[key]?.isEnabled = false }
-        }
         if !model.errorMessage.isEmpty, panel?.window.isVisible != true,
-           let command = state["command"] as? String, ["start", "pause"].contains(command) {
+           let command = state["command"] as? String, ["start", "pause", "retry-resume", "cancel-resume"].contains(command) {
             showPanel(.overview)
         }
     }
@@ -240,13 +251,15 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
             model.confirmRestartIfIdle(hidden: panel?.window.isVisible != true)
             if model.preparingRestart { stopReminder() }
         case .remind(let seconds):
-            reminder.show(role: role, chinese: chinese, version: target, busy: activeWork > 0,
+            reminder.show(role: role, chinese: chinese, version: target, busy: activeWork > 0, draft: model.draftSection,
                           seconds: seconds, manual: notice.manual, onUpdate: { [weak self] in
                 guard let self, self.notice.target == target else { return }
                 if self.notice.manual {
                     self.notice.dismiss()
                     self.stopReminder()
                     self.showPanel(.updates)
+                } else if let draft = self.model.draftSection {
+                    self.showPanel(draft)
                 } else {
                     self.notice.approve()
                     self.refreshReminder()
@@ -269,7 +282,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showPanel(_ section: NativeSection? = nil) {
-        if let section { model.navigate(section) }
+        if let section, panel?.window.attachedSheet == nil { model.navigate(section) }
         if panel == nil { panel = NativePanelWindow(name: appName, model: model) }
         panel?.bringForward()
         model.refresh()
@@ -298,25 +311,30 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if isRunner {
             action("start", "开始或恢复共享", "Start or resume sharing")
+            action("retry-resume", "立即重试", "Retry now")
+            action("cancel-resume", "取消本次恢复", "Cancel this resume")
             action("pause-short", "暂停 15 分钟", "Pause for 15 minutes")
             action("pause-hour", "暂停 1 小时", "Pause for one hour")
             action("pause-tomorrow", "暂停到明早 9 点", "Pause until 9 AM tomorrow")
             action("pause", "暂停到手动恢复", "Pause until I resume")
             menu.addItem(.separator())
-            action("activity", "本机运行状态…", "Local activity…")
-            action("connections", "团队连接…", "Team connections…")
-            action("resources", "资源设置…", "Resource settings…")
+            for key in ["start", "retry-resume", "cancel-resume", "pause-short", "pause-hour", "pause-tomorrow", "pause"] {
+                actions[key]?.isHidden = true
+            }
+            action("activity", "概览…", "Overview…")
+            action("connections", "团队连接…", "Team Connections…")
+            action("resources", "资源与时段…", "Resources & Schedule…")
         } else {
-            action("activity", "运行状态…", "Activity…")
-            action("jobs", "任务记录…", "Job history…")
+            action("activity", "概览…", "Overview…")
+            action("jobs", "任务…", "Jobs…")
             action("github", "GitHub 连接…", "GitHub Connections…")
             action("settings", "仓库…", "Repositories…")
             action("pools", "Runner 池…", "Runner Pools…")
             action("devices", "设备与邀请…", "Devices & Invitations…")
         }
         menu.addItem(.separator())
-        action("general", "通用设置…", "General settings…")
-        action("updates", "软件更新…", "Software updates…")
+        action("general", "通用设置…", "General…")
+        action("updates", "软件更新…", "Software Updates…")
         action("help", "上手指南", "Quick start guide")
         action("open", "打开" + name, "Open " + name)
         menu.addItem(.separator())
@@ -421,7 +439,7 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func refreshElapsed() {
         guard let local = localActivity else { return }
-        var line = (chinese ? "本机运行中的 Runner  " : "Active runners  ") + local.count
+        var line = local.summary(chinese: chinese)
         if local.started != nil {
             line += (chinese ? "  ·  已运行 " : "  ·  Elapsed ") + local.duration(at: Date())
         }
@@ -482,7 +500,11 @@ final class SpareMillMenu: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "activity": showPanel(.overview)
         case "jobs": showPanel(.jobs)
         case "updates": showPanel(.updates)
-        case "start": model.perform("start")
+        case "start", "retry-resume":
+            if panel?.window.attachedSheet != nil { panel?.bringForward(); return }
+            if model.hasUnsavedEdits { showPanel() }
+            model.perform(action)
+        case "cancel-resume": model.perform(action)
         case "pause": model.perform("pause")
         case "pause-short": model.perform("pause", ["for": "15m"])
         case "pause-hour": model.perform("pause", ["for": "1h"])

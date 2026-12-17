@@ -31,13 +31,28 @@ const trustedRoute = "github.event.sender.type == 'User' && (" +
 	"(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && " +
 	"github.base_ref == github.event.repository.default_branch && github.event.pull_request.user.type == 'User'))"
 
+// Routing reports the behavior of the suggested runs-on line. A route job
+// must be wired separately, even when Smart Fallback is enabled on the repo.
+func (j WorkflowJobPreview) Routing(label string) string {
+	switch {
+	case j.Problem != "" || j.Prefix == "" || label == "":
+		return "manual"
+	case j.useHosted && label == "sparemill" && j.PinnedArch == "":
+		return "variable"
+	case j.HostedFallback != "" && j.HostedFallback != "sparemill":
+		return "conditional"
+	default:
+		return "local"
+	}
+}
+
 func (j WorkflowJobPreview) Replacement(label string) string {
 	if j.Problem != "" || j.Prefix == "" {
 		return ""
 	}
 	value := label
 	selected := "'" + label + "'"
-	if j.useHosted && label == "sparemill" && j.PinnedArch == "" {
+	if j.Routing(label) == "variable" {
 		value = "${{ " + hostedChoice + " }}"
 		selected = "(" + hostedChoice + ")"
 	}

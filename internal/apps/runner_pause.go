@@ -1,6 +1,7 @@
 package apps
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"time"
@@ -104,10 +105,50 @@ func (a *runnerApp) consumeTimedPause(at *time.Time) error {
 	return a.saveLocked(p)
 }
 
+const resumeRetryNotice = "暂未能恢复共享，将在 30 秒后重试。"
+
 // The caller holds mu. Keep the deadline on disk while the worker is unable to start.
 func (a *runnerApp) delayResume(err error) {
-	a.status = worker.Status{Message: "暂未能恢复共享，将在 30 秒后重试。" + err.Error()}
+	a.status = worker.Status{Message: resumeRetryNotice + err.Error()}
 	a.resumeRetryAt = time.Now().Add(30 * time.Second)
+}
+
+// Show the one-shot controls only before a worker has started. A normal
+// timed pause uses the independent ResumeAt controls.
+func (a *runnerApp) resumeWaitingLocked() bool {
+	return a.resumePendingLocked() && a.prefs.ResumeAt == nil && (a.phase == "" || a.phase == "recover")
+}
+
+// actions serializes these one-shot controls with the scheduled attempt. A
+// stale click must not start a manually paused worker or change a later timer.
+func (a *runnerApp) controlResume(ctx context.Context, retry bool) error {
+	a.mu.Lock()
+	if a.closed || a.updateReady || a.ctx.Err() != nil {
+		a.mu.Unlock()
+		return errors.New("程序正在退出")
+	}
+	if !a.resumeWaitingLocked() || retry && (a.phase != "" || a.recoveryFailed || a.updating || !canStartWith(a.connectionViews())) {
+		a.mu.Unlock()
+		return errors.New("自动恢复已结束，请刷新后重试")
+	}
+	if !retry {
+		// Unlike an indefinite pause, leave the next login's consent intact.
+		a.clearResumeLocked()
+		if a.phase == "" && !a.recoveryFailed {
+			a.status = worker.Status{}
+		}
+		a.changed()
+		a.mu.Unlock()
+		return nil
+	}
+	a.mu.Unlock()
+	if err := a.startSharing(ctx); err != nil {
+		a.mu.Lock()
+		a.delayResume(err)
+		a.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // Caller holds actions. Changing the next login's policy never starts a

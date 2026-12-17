@@ -27,12 +27,15 @@ struct LocalRunnerActivity {
             : nil
         if let cpu = data["allocated_cpu"] as? Int, cpu > 0,
            let memory = data["allocated_memory_mib"] as? Int, memory > 0 {
-            let size = memory % 1024 == 0 ? "\(memory / 1024) GiB" : "\(memory) MiB"
-            allocation = "\(cpu) vCPU · \(size)"
+            allocation = "\(cpu) vCPU · \(RunnerSize.gib(memory)) GiB"
         } else { allocation = nil }
     }
 
     var count: String { "\(running) / \(limit)" }
+
+    func summary(chinese: Bool) -> String {
+        chinese ? "运行中 \(running) 台 · 上限 \(limit) 台" : "\(running) running · \(limit) maximum"
+    }
 
     func warmSummary(chinese: Bool) -> String? {
         guard warmVMs > 0 || !warmError.isEmpty else { return nil }
@@ -47,20 +50,61 @@ struct LocalRunnerActivity {
     }
 }
 
+// Bind a repair to the row the user opened, even if another client changes
+// the primary connection while this sheet is up.
+struct RunnerRepairTarget {
+    let id: String
+    let address: String
+    let selected: Bool
+
+    init(_ item: NativeConnection) {
+        id = item.id
+        address = item.name
+        selected = item.selected
+    }
+
+    func resolve(in connections: [NativeConnection]) -> NativeConnection? {
+        connections.first { $0.id == id && $0.name == address && $0.selected == selected && !$0.draining }
+    }
+
+    func fields(in connections: [NativeConnection], macPaused: Bool, sharing: Bool) -> [String: String]? {
+        guard let item = resolve(in: connections), !item.busy, macPaused || (sharing && item.paused) else { return nil }
+        return ["connection_id": id, "repair_primary": String(selected)]
+    }
+}
+
+// The service can allow both start and pause while retrying a login. A
+// pending resume needs one-shot controls, never the regular start button.
+fileprivate struct RunnerSharingActions {
+    let resuming: Bool
+    let canPair: Bool
+    let sharingEnabled: Bool
+    let timedPauses: Bool
+
+    init(_ snapshot: [String: Any], hasEnabledTeam: Bool) {
+        resuming = snapshot["resume_pending"] as? Bool == true
+        let scheduled = !(snapshot["resume_at"] as? String ?? "").isEmpty
+        let canSetTimer = snapshot["can_set_timer"] as? Bool == true
+        canPair = !resuming && !scheduled && snapshot["state"] as? String == "paused"
+        sharingEnabled = !resuming && !scheduled && (snapshot["can_pause"] as? Bool == true || canSetTimer)
+        timedPauses = sharingEnabled && hasEnabledTeam && canSetTimer
+    }
+}
+
 struct NativeRunnerView: View {
     @ObservedObject var model: NativePanelModel
     let section: NativeSection
 
     @State private var invitation = ""
-    @State private var coordinatorAddress = ""
-    @State private var deviceName = ""
+    @FocusState private var invitationFocused: Bool
     @State private var showPairing = false
-    @State private var repairID: String?
+    @State private var repair: RunnerRepairTarget?
     @State private var showPairingOptions = false
     @State private var copiedDiagnostics = false
     @State private var checkingConnections = false
     @State private var pasteFailed = false
     @State private var confirmReplacement = false
+    @State private var showLoginHint = false
 
     private func t(_ en: String, _ zh: String) -> String { model.t(en, zh) }
     private func string(_ key: String) -> String { model.status[key] as? String ?? "" }
@@ -72,7 +116,10 @@ struct NativeRunnerView: View {
     }
     private var state: String { string("state") }
     private var needsInvitation: Bool { string("coordinator_state") == "access_denied" }
-    private var canPair: Bool { state == "paused" && string("resume_at").isEmpty }
+    private var actions: RunnerSharingActions { RunnerSharingActions(model.status, hasEnabledTeam: !enabled.isEmpty) }
+    private var resuming: Bool { actions.resuming }
+    private var canPair: Bool { actions.canPair }
+    private var sharingEnabled: Bool { actions.sharingEnabled }
     private var enabled: [NativeConnection] { model.connections.filter { !$0.paused && !$0.draining } }
     private var offline: Bool {
         !enabled.isEmpty && enabled.allSatisfy {
@@ -82,7 +129,7 @@ struct NativeRunnerView: View {
     private var runtimeMissing: Bool { string("multipass_state") == "missing" }
     private var runtimeBlocked: Bool { ["missing", "access_denied", "unavailable"].contains(string("multipass_state")) }
     private var primary: NativeConnection? { model.connections.first(where: { $0.selected }) }
-    private var canAdd: Bool { (canPair || flag("can_pause")) && string("resume_at").isEmpty }
+    private var canAdd: Bool { canPair || sharingEnabled }
 
     var body: some View {
         Group {
@@ -99,23 +146,31 @@ struct NativeRunnerView: View {
                         sharing
                         RunnerCapacitySection(model: model)
                     } else {
-                        pairingForm
-                        runtime
+                        joinTeam
                     }
                 }
                 .formStyle(.grouped)
             }
         }
+        .disabled(model.busy)
         .sheet(isPresented: $showPairing, onDismiss: clearPairingDraft) {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
-                    Text(repairID == nil ? t("Add Coordinator", "添加管理端") : t("Pair again", "重新配对")).font(.title2.bold())
+                    Text(repair == nil ? t("Add Coordinator", "添加管理端") : t("Pair again", "重新配对")).font(.title2.bold())
                     Spacer()
-                    Button(t("Cancel", "取消")) { showPairing = false }.disabled(model.busy)
+                    Button(t("Cancel", "取消")) { showPairing = false }.disabled(model.performingAction)
                         .keyboardShortcut(.cancelAction)
                 }
                 .padding()
                 Divider()
+                if model.disconnected {
+                    HStack {
+                        Text(t("Reconnecting to the local service…", "正在重新连接本机服务…"))
+                        Spacer()
+                        Button(t("Try Again", "立即重试")) { model.refresh(manual: true) }
+                            .disabled(model.refreshing || model.performingAction)
+                    }.padding()
+                }
                 if !model.errorMessage.isEmpty {
                     Label(model.errorMessage, systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange).padding(.horizontal)
@@ -123,13 +178,13 @@ struct NativeRunnerView: View {
                 Form { pairingForm }.formStyle(.grouped).disabled(model.busy)
             }
             .frame(width: 522, height: 472)
-            .interactiveDismissDisabled(model.busy)
+            .interactiveDismissDisabled(model.performingAction)
             .confirmationDialog(t("Replace this team connection?", "替换此团队连接？"), isPresented: $confirmReplacement, titleVisibility: .visible) {
                 Button(t("Replace pairing", "替换配对"), role: .destructive) { pair(andStart: false) }
                 Button(t("Cancel", "取消"), role: .cancel) {}
             } message: {
-                Text(t("The new address differs from the current Coordinator. To keep both connections, cancel and choose Add Coordinator.",
-                       "新邀请的地址和当前管理端不同。若要保留两个连接，请取消并选择「添加管理端」。"))
+                Text(t("Replace \(repair?.address ?? "") with \(input.address)? This turns off Share at Login. To keep both, cancel and choose Add Coordinator.",
+                       "用 \(input.address) 替换 \(repair?.address ?? "")？这会关闭「登录后自动共享」。若要保留两个连接，请取消并选择「添加管理端」。"))
             }
         }
         .onChange(of: model.resultRevision) { _, _ in
@@ -160,14 +215,40 @@ struct NativeRunnerView: View {
             showPairing = false
             if !connected { model.navigate(.connection) }
         }
-        .onChange(of: primary?.id) { _, id in
-            if let repairID, id != repairID { showPairing = false; clearPairingDraft() }
+        .onChange(of: model.pairingHasSecret) { _, present in
+            if !present { invitation = "" }
         }
-        .disabled(model.busy)
+        .onChange(of: flag("share_at_login")) { before, after in
+            showLoginHint = before && !after && model.lastCommand == "pause"
+        }
+    }
+
+    private var joinTeam: some View {
+        Section(t("Join a team", "加入团队")) {
+            if flag("capacity_known") {
+                let saved = RunnerPolicy(model.status)
+                let limit = RunnerSize.limit(totalCPU: model.status["total_cpu"] as? Int ?? 0,
+                                             totalMemory: model.status["total_memory_mib"] as? Int ?? 0,
+                                             reservedCPU: saved.cpu, reservedMemory: saved.memoryMiB)
+                LabeledContent(t("Sharing limit", "共享上限"), value: limit)
+                LabeledContent(t("Maximum parallel VMs", "并发虚拟机上限"), value: String(saved.slots))
+            }
+            Text(t("Use an invitation from your administrator. You choose when to start sharing.",
+                   "请使用管理员提供的邀请。你可以选择何时开始共享。"))
+                .foregroundStyle(.secondary)
+            HStack {
+                Button(t("Join team…", "加入团队…")) { model.navigate(.connection) }
+                    .buttonStyle(.borderedProminent)
+                Button(NativeSection.resources.title(model.chinese) + "…") { model.navigate(.resources) }
+            }
+        }
     }
 
     private var statusPresentation: (String, String, Color) {
         if model.disconnected { return (t("Reconnecting…", "正在重新连接…"), "arrow.triangle.2.circlepath", .secondary) }
+        if resuming {
+            return (t("Waiting to resume sharing", "等待恢复共享"), "clock.arrow.circlepath", .orange)
+        }
         if localActivity?.stage == "cleaning" {
             return (t("Cleaning up the VM", "正在回收虚拟机"), "arrow.triangle.2.circlepath", .accentColor)
         }
@@ -216,18 +297,19 @@ struct NativeRunnerView: View {
                     Text(string("name")).foregroundStyle(.secondary)
                 }
                 Spacer()
-                if flag("can_start") {
-                    Button(string("resume_at").isEmpty ? t("Start sharing", "开始共享") : t("Resume now", "立即恢复")) { model.perform("start") }.buttonStyle(.borderedProminent)
-                } else if flag("can_set_timer") {
-                    pauseMenu
-                } else if flag("can_recover") {
+                if flag("can_recover") {
                     Button(t("Retry cleanup", "重试回收")) { model.perform("recover") }
+                } else if !resuming && flag("can_start") {
+                    Button(string("resume_at").isEmpty ? t("Start sharing", "开始共享") : t("Resume now", "立即恢复")) { model.perform("start") }.buttonStyle(.borderedProminent)
+                } else if sharingEnabled {
+                    pauseControl
                 }
             }.padding(.vertical, 5)
+            if resuming { pendingResume }
             if let local = localActivity {
                 LabeledContent {
-                    Text(local.count).monospacedDigit().fontWeight(.medium)
-                } label: { Label(t("Active runners on this Mac", "本机运行中的 Runner"), systemImage: "desktopcomputer") }
+                    Text(local.summary(chinese: model.chinese)).monospacedDigit().fontWeight(.medium)
+                } label: { Label(t("Runners on this Mac", "本机 Runner"), systemImage: "desktopcomputer") }
                 if let start = local.started {
                     LabeledContent {
                         TimelineView(.periodic(from: start, by: 1)) { context in
@@ -260,23 +342,18 @@ struct NativeRunnerView: View {
                     Label(t("Check Multipass setup…", "检查 Multipass 设置…"), systemImage: "exclamationmark.triangle")
                 }
             }
-            if needsInvitation {
-                LabeledContent(t("Device authorization", "设备授权")) {
-                    if canPair {
-                        Button(t("Pair again…", "重新配对…")) { openPairing(repair: primary) }
-                    } else { Text(t("Pause sharing to pair again.", "暂停共享后可重新配对。")) }
-                }
-            }
-            if !model.disconnected && !offline && localActivity?.started == nil && !string("message").isEmpty {
+            if !resuming && !model.disconnected && !offline && localActivity?.started == nil &&
+                !["waiting_for_job", "waiting_for_connection"].contains(activity) && !string("message").isEmpty {
                 Text(string("message")).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
-            if !needsInvitation && (primary?.paused != true) && !string("next_action").isEmpty && string("next_action") != string("message") {
+            if !resuming && !needsInvitation && (primary?.paused != true) && !string("next_action").isEmpty && string("next_action") != string("message") {
                 Text(string("next_action")).font(.callout).foregroundStyle(.secondary)
             }
             if let resume = RunnerDate.parse(string("resume_at")) {
                 LabeledContent(t("Resumes", "恢复时间")) { Text(resume.formatted(date: .abbreviated, time: .shortened)) }
-                Button(t("Cancel timer and stay paused", "取消定时恢复并保持暂停")) { model.perform("pause") }
+                cancelTimer
             }
+            loginHint
         }
         if model.connections.count > 1 || enabled.isEmpty || offline || needsInvitation {
             Section(t("Team connections", "团队连接")) {
@@ -286,6 +363,10 @@ struct NativeRunnerView: View {
                 if let primary {
                     LabeledContent(t("Primary Coordinator", "主连接管理端"), value: primary.name)
                 }
+                if needsInvitation {
+                    Label(t("The primary Coordinator needs a new invitation.", "主连接需要新邀请。"), systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.orange)
+                }
                 HStack {
                     Button(t("Manage connections…", "管理连接…")) { model.navigate(.connection) }
                     if offline { checkConnections }
@@ -294,15 +375,64 @@ struct NativeRunnerView: View {
         }
     }
 
-    private var pauseMenu: some View {
-        Menu(t("Pause sharing", "暂停共享")) {
-            Button(t("For 15 minutes", "暂停 15 分钟")) { model.perform("pause", ["for": "15m"]) }
-            Button(t("For one hour", "暂停一小时")) { model.perform("pause", ["for": "1h"]) }
-            Button(t("Until tomorrow at 9 AM", "暂停到明早 9 点")) { model.perform("pause", ["until": "tomorrow"]) }
-            Divider()
-            Button(t("Until I resume", "暂停到手动恢复")) { model.perform("pause") }
+    private var pendingResume: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if flag("can_recover") {
+                Text(t("Retry VM cleanup in Overview before sharing can resume.", "请先在概览中重试回收虚拟机，之后才能恢复共享。"))
+            } else if let retryAt = RunnerDate.parse(string("resume_retry_at")) {
+                TimelineView(.periodic(from: Date(), by: 1)) { context in
+                    let seconds = max(0, Int(ceil(retryAt.timeIntervalSince(context.date))))
+                    Text(seconds == 0 ? t("Retrying automatically…", "正在自动重试…") :
+                        t("Automatic retry in \(seconds) s", "\(seconds) 秒后自动重试")).monospacedDigit()
+                }
+            } else {
+                Text(t("Sharing will resume automatically when ready.", "准备就绪后将自动恢复共享。"))
+            }
+            if !string("resume_reason").isEmpty {
+                Text(string("resume_reason")).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            HStack {
+                Button(t("Retry now", "立即重试")) { model.perform("retry-resume") }
+                    .disabled(!flag("can_start"))
+                Button(t("Cancel this resume", "取消本次恢复")) { model.perform("cancel-resume") }
+                    .disabled(!flag("can_pause"))
+            }
         }
-        .fixedSize()
+    }
+
+    private var cancelTimer: some View {
+        Button(flag("share_at_login")
+               ? t("Stay paused and turn off Share at Login", "保持暂停，并关闭登录后自动共享")
+               : t("Cancel timer and stay paused", "取消定时恢复并保持暂停")) { model.perform("pause") }
+            .disabled(!flag("can_pause"))
+    }
+
+    @ViewBuilder private var loginHint: some View {
+        if showLoginHint && !flag("share_at_login") {
+            HStack {
+                Text(t("Share at Login is off.", "登录后自动共享已关闭。"))
+                Button(t("Open login settings…", "查看登录设置…")) { model.navigate(.general) }
+            }
+        }
+    }
+
+    @ViewBuilder private var pauseControl: some View {
+        if actions.timedPauses {
+            Menu(t("Pause sharing", "暂停共享")) {
+                Button(t("For 15 minutes", "暂停 15 分钟")) { model.perform("pause", ["for": "15m"]) }
+                Button(t("For one hour", "暂停一小时")) { model.perform("pause", ["for": "1h"]) }
+                Button(t("Until tomorrow at 9 AM", "暂停到明早 9 点")) { model.perform("pause", ["until": "tomorrow"]) }
+                Divider()
+                Button(flag("share_at_login")
+                       ? t("Pause indefinitely and turn off Share at Login", "暂停到手动恢复，并关闭登录后自动共享")
+                       : t("Until I resume", "暂停到手动恢复")) { model.perform("pause") }
+            }
+            .fixedSize()
+        } else if flag("can_pause") {
+            Button(flag("share_at_login")
+                   ? t("Pause Mac and turn off Share at Login", "暂停本机并关闭登录后自动共享")
+                   : t("Pause this Mac", "暂停本机共享")) { model.perform("pause") }
+        }
     }
 
     private var checkConnections: some View {
@@ -319,11 +449,11 @@ struct NativeRunnerView: View {
     }
 
     private var input: RunnerInvitation {
-        RunnerInvitation(invitation, fallback: coordinatorAddress)
+        RunnerInvitation(invitation, fallback: model.pairAddress)
     }
     private var invitationHint: String? {
         if pasteFailed { return t("No invitation text on the clipboard.", "剪贴板中没有邀请文本。") }
-        if deviceName.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count > 100 {
+        if model.pairDeviceName.trimmingCharacters(in: .whitespacesAndNewlines).utf8.count > 100 {
             return t("Use a shorter device name (up to 100 bytes).", "请缩短设备名称，最多 100 字节。")
         }
         switch input.issue {
@@ -339,26 +469,31 @@ struct NativeRunnerView: View {
         }
     }
     private var maySubmit: Bool {
-        input.issue == nil && invitationHint == nil && (!paired || (repairID == nil ? canAdd : canPair))
+        guard input.issue == nil && invitationHint == nil else { return false }
+        if let repair {
+            return repair.fields(in: model.connections, macPaused: canPair, sharing: sharingEnabled) != nil
+        }
+        return !paired || canAdd
     }
 
     // A later code-only invitation must never inherit a previous team's URL.
     private func clearPairingDraft() {
         invitation = ""
-        repairID = nil
+        model.pairingHasSecret = false
+        repair = nil
         pasteFailed = false
         confirmReplacement = false
-        deviceName = ""
-        coordinatorAddress = ""
+        model.pairDeviceName = ""
+        model.pairAddress = ""
         showPairingOptions = false
     }
 
     private func openPairing(repair: NativeConnection? = nil) {
         invitation = ""
         pasteFailed = false
-        repairID = repair?.id
-        coordinatorAddress = repair?.name ?? ""
-        deviceName = string("name")
+        self.repair = repair.map(RunnerRepairTarget.init)
+        model.pairAddress = repair?.name ?? ""
+        model.pairDeviceName = repair?.record["name"] as? String ?? string("name")
         model.errorMessage = ""
         showPairingOptions = false
         showPairing = true
@@ -367,22 +502,44 @@ struct NativeRunnerView: View {
         guard maySubmit else { return }
         var fields = [
             "url": input.address, "code": input.code,
-            "name": deviceName.isEmpty ? string("name") : deviceName,
+            "name": model.pairDeviceName,
             "share": andStart ? "start" : ""
         ]
-        if let repairID {
-            guard repairID == primary?.id, canPair else { return }
-            fields["connection_id"] = repairID
+        if let repair {
+            guard let target = repair.fields(in: model.connections, macPaused: canPair, sharing: sharingEnabled) else { return }
+            fields.merge(target) { _, new in new }
         } else {
             fields["add"] = "true"
         }
         model.perform("pair", fields)
     }
 
+    @ViewBuilder private func repairInstructions(_ target: RunnerRepairTarget) -> some View {
+        LabeledContent(t("Team to repair", "重新配对的团队"), value: target.address)
+        if let item = target.resolve(in: model.connections) {
+            if sharingEnabled && !item.paused {
+                Text(t("Pause only this team before pairing again. Other teams can still run jobs.",
+                       "重新配对前只需暂停这个团队。其他团队仍可接单。"))
+                Button(t("Pause this team", "暂停此团队")) { model.connectionAction("pause", item) }
+            } else if item.busy || state == "draining" {
+                Text(t("Waiting for this team’s jobs and cleanup to finish…", "正在等待该团队的任务和清理完成…"))
+            } else if !canAdd {
+                Text(t("Sharing changed. Close this sheet and check Overview before pairing again.",
+                       "共享状态已变化，请关闭窗口并在概览核对后重新配对。"))
+            } else if item.paused {
+                Text(t("This team will stay paused. Choose Resume when ready.", "此团队将保持暂停。准备好后，点「恢复」。"))
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Label(t("The target connection changed. Close this sheet and choose the team again.",
+                    "目标连接已更改，请关闭窗口后重新选择团队。"), systemImage: "exclamationmark.triangle")
+        }
+    }
+
     @ViewBuilder private var pairingForm: some View {
         Section {
-            if repairID != nil, let primary {
-                Text(t("This replaces the pairing with ", "将替换与此管理端的配对 ") + primary.name)
+            if let repair {
+                repairInstructions(repair)
             } else if paired {
                 Text(t("Existing teams stay connected. The new team shares this Mac’s resource limits and schedule.",
                        "保留现有连接。新团队与其他团队共用本机资源上限和共享时段。"))
@@ -391,8 +548,13 @@ struct NativeRunnerView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            SecureField(t("Team invitation", "团队邀请"), text: $invitation,
+            SecureField(t("Team invitation", "团队邀请"), text: Binding(get: { invitation }, set: setInvitation),
                         prompt: Text(t("Paste the invitation from your administrator", "粘贴管理员发来的邀请")))
+                .focused($invitationFocused)
+                .onAppear {
+                    invitationFocused = true
+                    if !paired && (!model.pairDeviceName.isEmpty || !model.pairAddress.isEmpty) { showPairingOptions = true }
+                }
             HStack {
                 Button {
                     guard let value = NSPasteboard.general.string(forType: .string),
@@ -400,8 +562,7 @@ struct NativeRunnerView: View {
                         pasteFailed = true
                         return
                     }
-                    pasteFailed = false
-                    invitation = value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+                    setInvitation(value.split(whereSeparator: { $0.isWhitespace }).joined(separator: " "))
                 } label: { Label(t("Paste invitation", "粘贴邀请"), systemImage: "doc.on.clipboard") }
                 if let host = input.host {
                     Spacer()
@@ -413,9 +574,10 @@ struct NativeRunnerView: View {
                     .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             DisclosureGroup(t("Connection options", "连接选项"), isExpanded: $showPairingOptions) {
-                TextField(t("Device name", "设备名称"), text: $deviceName, prompt: Text(string("name")))
+                TextField(t("Device name", "设备名称"), text: $model.pairDeviceName,
+                          prompt: Text(repair?.resolve(in: model.connections)?.record["name"] as? String ?? string("name")))
                 if !input.includesAddress {
-                    TextField(t("Coordinator address", "管理端地址"), text: $coordinatorAddress, prompt: Text("https://…"))
+                    TextField(t("Coordinator address", "管理端地址"), text: $model.pairAddress, prompt: Text("https://…"))
                 }
                 if input.includesAddress && input.host != nil {
                     LabeledContent(t("Address in invitation", "邀请内的地址"), value: input.address)
@@ -424,18 +586,13 @@ struct NativeRunnerView: View {
             HStack {
                 Spacer()
                 if !paired && !runtimeMissing { Button(t("Pair only", "仅配对")) { pair(andStart: false) } }
-                Button(paired ? (repairID == nil ? t("Add Coordinator", "添加管理端") : t("Pair again", "重新配对")) : (runtimeMissing ? t("Pair only", "仅配对") : t("Pair and start sharing", "配对并开始共享"))) {
-                    if repairID != nil && !input.matches(primary?.name) {
+                Button(paired ? (repair == nil ? t("Add Coordinator", "添加管理端") : t("Pair again", "重新配对")) : (runtimeMissing ? t("Pair only", "仅配对") : t("Pair and start sharing", "配对并开始共享"))) {
+                    if let repair, !input.matches(repair.address) {
                         confirmReplacement = true
                     } else { pair(andStart: !paired && !runtimeMissing) }
                 }.buttonStyle(.borderedProminent)
             }
             .disabled(!maySubmit)
-            .onChange(of: invitation) { _, _ in
-                pasteFailed = false
-                model.errorMessage = ""
-                if input.issue == .needsAddress { showPairingOptions = true }
-            }
         } header: {
             Label(t("Team invitation", "团队邀请"), systemImage: "person.2")
         } footer: {
@@ -443,52 +600,48 @@ struct NativeRunnerView: View {
         }
     }
 
+    private func setInvitation(_ text: String) {
+        invitation = text
+        model.pairingHasSecret = !text.isEmpty
+        pasteFailed = false
+        model.errorMessage = ""
+        if input.issue == .needsAddress { showPairingOptions = true }
+    }
+
     @ViewBuilder private var connection: some View {
         if paired {
             Section {
                 ForEach(model.connections) { item in
-                    NativeConnectionRow(model: model, item: item, details: connectionDetails(item))
-                    if !item.selected && item.record["coordinator_state"] as? String == "access_denied" {
-                        Text(t("To pair this team again, make it primary first.", "如需重新配对此团队，请先设为主连接。"))
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                    if let hint = item.record["connection_hint"] as? String, !hint.isEmpty {
-                        Label(hint, systemImage: "exclamationmark.triangle")
-                            .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                    }
+                    teamRow(item)
                 }
                 HStack {
                     Button { openPairing() } label: { Label(t("Add Coordinator…", "添加管理端…"), systemImage: "plus") }
                         .disabled(!canAdd)
-                    if let primary, !primary.draining {
-                        Button(t("Pair primary again…", "重新配对主连接…")) { openPairing(repair: primary) }
-                            .disabled(!canPair)
-                            .help(t("Pause this Mac first to replace the primary pairing.", "先暂停本机共享，即可替换主连接配对。"))
-                    }
+                    checkConnections
                 }
-                checkConnections
-                if let resume = RunnerDate.parse(string("resume_at")) {
+                if resuming {
+                    pendingResume
+                } else if let resume = RunnerDate.parse(string("resume_at")) {
                     LabeledContent(t("Sharing resumes", "恢复共享"), value: resume.formatted(date: .abbreviated, time: .shortened))
                     if flag("can_start") {
                         Button(t("Resume now", "立即恢复")) { model.perform("start") }
                     }
                     Text(t("Cancel the timer before adding or replacing a pairing.", "添加或替换配对前，请先取消定时恢复。"))
                         .foregroundStyle(.secondary)
-                    Button(t("Cancel timer and stay paused", "取消定时恢复并保持暂停")) { model.perform("pause") }
+                    cancelTimer
                 } else if canPair && !enabled.isEmpty {
                     LabeledContent(t("Sharing paused on this Mac", "本机已暂停共享")) {
                         Button(t("Start sharing", "开始共享")) { model.perform("start") }.disabled(!flag("can_start"))
                     }
-                } else if flag("can_set_timer") {
-                    LabeledContent(t("All teams", "所有团队")) { pauseMenu }
+                } else if sharingEnabled {
+                    LabeledContent(t("All teams", "所有团队")) { pauseControl }
                 }
+                loginHint
                 if enabled.isEmpty {
                     Text(t("Resume a team above to allow jobs from that Coordinator.", "先在上方恢复一个团队，才能接收该管理端的任务。"))
                         .foregroundStyle(.secondary)
                 } else if state == "draining" {
                     Text(t("Finish active jobs and cleanup before pairing again.", "任务及清理完成后即可重新配对。")).foregroundStyle(.secondary)
-                } else if flag("can_set_timer") {
-                    Text(t("To replace a pairing, pause sharing for all teams until you resume.", "如需替换配对，请暂停所有团队的共享，选择手动恢复。")).foregroundStyle(.secondary)
                 }
             } header: {
                 Text(t("Coordinators", "管理端"))
@@ -499,6 +652,21 @@ struct NativeRunnerView: View {
         } else { pairingForm }
         runtime
         diagnostics
+    }
+
+    private func teamRow(_ item: NativeConnection) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            NativeConnectionRow(model: model, item: item, details: connectionDetails(item))
+            if !item.draining && (item.selected || item.paused || item.record["coordinator_state"] as? String == "access_denied") {
+                Button(t("Pair again…", "重新配对…")) { openPairing(repair: item) }
+                    .disabled(!canAdd)
+                    .accessibilityLabel(t("Pair again with ", "重新配对 ") + item.name)
+            }
+            if let hint = item.record["connection_hint"] as? String, !hint.isEmpty {
+                Label(hint, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
 
     private var runtime: some View {
@@ -596,7 +764,7 @@ struct RunnerInvitation {
     }
 }
 
-private enum RunnerDate {
+enum RunnerDate {
     static func parse(_ value: String) -> Date? {
         guard !value.isEmpty else { return nil }
         let formatter = ISO8601DateFormatter()
@@ -609,6 +777,10 @@ private enum RunnerDate {
 private enum RunnerSize {
     static func gib(_ mib: Int) -> String {
         (Double(mib) / 1024).formatted(.number.precision(.fractionLength(0...2)))
+    }
+
+    static func limit(totalCPU: Int, totalMemory: Int, reservedCPU: Int, reservedMemory: Int) -> String {
+        "\(max(0, totalCPU - reservedCPU)) vCPU · \(gib(max(0, totalMemory - reservedMemory))) GiB"
     }
 }
 
@@ -694,7 +866,7 @@ final class RunnerResourceEdits: ObservableObject {
     @Published fileprivate var draft = RunnerPolicy([:])
     @Published fileprivate var cpuText = ""
     @Published fileprivate var memoryText = ""
-    @Published fileprivate var conflict = false
+    @Published private(set) var conflict = false
     fileprivate private(set) var base: RunnerPolicy?
 
     var hasChanges: Bool {
@@ -706,6 +878,29 @@ final class RunnerResourceEdits: ObservableObject {
     func sync(_ snapshot: [String: Any]) {
         guard snapshot["reserve_cpu"] != nil, snapshot["reserve_memory_mib"] != nil else { return }
         update(RunnerPolicy(snapshot))
+    }
+
+    // All starts, including the menu and first pairing, use the same validated
+    // resource changes as the editor. Only a reviewed conflict may be replaced.
+    func reserveFields(_ snapshot: [String: Any], allowConflict: Bool = false) -> [String: String]? {
+        guard snapshot["capacity_known"] as? Bool == true,
+              let saved = base, saved == RunnerPolicy(snapshot),
+              !conflict || allowConflict,
+              let cpuMax = snapshot["total_cpu"] as? Int,
+              let memoryMax = snapshot["total_memory_mib"] as? Int,
+              let cpu = Self.parseCPU(cpuText, max: cpuMax),
+              let memory = Self.parseMemory(memoryText, max: memoryMax),
+              draft.hours.days == "off" || draft.hours.startMinutes != draft.hours.endMinutes
+        else { return nil }
+        var fields = ["cpu": String(cpu), "memory_mib": String(memory)]
+        fields["revision"] = snapshot["reserve_revision"] as? String
+        if draft.ac != saved.ac { fields["only_on_ac"] = String(draft.ac) }
+        if draft.slots != saved.slots { fields["max_runners"] = String(draft.slots) }
+        if draft.warmPool != saved.warmPool { fields["warm_pool"] = String(draft.warmPool) }
+        if draft.smart != saved.smart { fields["smart_sharing"] = String(draft.smart) }
+        if draft.idle != saved.idle { fields["idle_only"] = String(draft.idle) }
+        if draft.hours != saved.hours { fields["schedule"] = draft.hours.schedule }
+        return fields
     }
 
     static func parseCPU(_ value: String, max: Int) -> Int? {
@@ -774,7 +969,7 @@ private struct RunnerResources: View {
     private var cpu: Int? { RunnerResourceEdits.parseCPU(edits.cpuText, max: cpuMax) }
     private var memory: Int? { RunnerResourceEdits.parseMemory(edits.memoryText, max: memoryMax) }
     private var valid: Bool {
-        cpu != nil && memory != nil && (draft.hours.days == "off" || draft.hours.startMinutes != draft.hours.endMinutes)
+        edits.reserveFields(model.status, allowConflict: true) != nil
     }
     private var changed: Bool { edits.hasChanges }
     private func setCPU(_ value: Int) {
@@ -814,25 +1009,32 @@ private struct RunnerResources: View {
                                 if let memory { edits.draft.memoryMiB = memory }
                             })).labelsHidden().frame(width: 98)
                             Text("GiB").foregroundStyle(.secondary)
-                            Stepper(t("Reserved memory", "保留内存")) {
-                                setMemory(min(memoryMax, draft.memoryMiB + 512))
-                            } onDecrement: {
-                                setMemory(max(0, draft.memoryMiB - 512))
-                            }
-                            .labelsHidden()
+                            Stepper(t("Reserved memory", "保留内存"), value: Binding(
+                                get: { Double(draft.memoryMiB) / 1024 },
+                                set: { setMemory(Int(($0 * 1024).rounded())) }
+                            ), in: 0...Double(max(memoryMax, 0)) / 1024, step: 0.5)
+                                .labelsHidden()
+                                .accessibilityValue(Text(RunnerResourceEdits.memoryInput(draft.memoryMiB) + " GiB"))
                         }
                     } label: { Label(t("Memory", "内存"), systemImage: "memorychip") }
                     if memory == nil {
                         Text(t("Enter 0–\(RunnerSize.gib(memoryMax)) GiB, for example 4.5.", "请输入 0 至 \(RunnerSize.gib(memoryMax)) GiB，例如 4.5。")).foregroundStyle(.red)
                     }
                     if let cpu, let memory {
-                        if cpu == cpuMax || memoryMax - memory < 1024 {
-                            Label(t("No room for a new VM. Leave at least one core and 1 GiB available.",
-                                    "没有足够余量启动虚拟机。请至少留出 1 核和 1 GiB 可用内存。"), systemImage: "exclamationmark.triangle")
-                                .foregroundStyle(.orange)
+                        let proposed = RunnerSize.limit(totalCPU: cpuMax, totalMemory: memoryMax,
+                                                        reservedCPU: cpu, reservedMemory: memory)
+                        if let saved, cpu != saved.cpu || memory != saved.memoryMiB {
+                            LabeledContent(t("Current sharing limit", "当前共享上限"),
+                                           value: RunnerSize.limit(totalCPU: cpuMax, totalMemory: memoryMax,
+                                                                   reservedCPU: saved.cpu, reservedMemory: saved.memoryMiB))
+                            LabeledContent(t("After saving", "保存后"), value: proposed)
                         } else {
-                            LabeledContent(t("Maximum for sharing", "共享上限"),
-                                           value: "\(cpuMax - cpu) vCPU · \(RunnerSize.gib(memoryMax - memory)) GiB")
+                            LabeledContent(t("Sharing limit", "共享上限"), value: proposed)
+                        }
+                        if cpu == cpuMax || memoryMax - memory < 1536 {
+                            Label(t("Leave at least one core and 1.5 GiB for a 1 GiB VM and its overhead.",
+                                    "请至少留出 1 核和 1.5 GiB，供 1 GiB 虚拟机及其额外开销使用。"), systemImage: "exclamationmark.triangle")
+                                .foregroundStyle(.orange)
                         }
                     }
                     Stepper(value: Binding(get: { draft.slots }, set: { edits.draft.setSlots($0) }), in: 1...4) {
@@ -847,7 +1049,6 @@ private struct RunnerResources: View {
                            "这台 Mac 共有 \(cpuMax) 核和 \(RunnerSize.gib(memoryMax)) GiB 内存。实际可用量还取决于内存压力、虚拟机开销和磁盘空间。"))
                 }
                 warmPoolControls
-                RunnerCapacitySection(model: model, settings: true)
                 Section(t("Start new jobs", "接收新任务")) {
                     Toggle(t("Only on external power", "仅在接通电源时"), isOn: $edits.draft.ac)
                     Toggle(t("Only after 15 minutes of inactivity", "仅在电脑连续空闲 15 分钟后"), isOn: $edits.draft.idle)
@@ -896,7 +1097,7 @@ private struct RunnerResources: View {
                                 overwriteRevision = model.status["reserve_revision"] as? String
                                 confirmOverwrite = true
                             } else {
-                                save(saved)
+                                save()
                             }
                         }
                             .buttonStyle(.borderedProminent)
@@ -909,11 +1110,11 @@ private struct RunnerResources: View {
         .alert(t("Replace the latest settings?", "覆盖最新设置？"), isPresented: $confirmOverwrite) {
             Button(t("Keep Editing", "继续编辑"), role: .cancel) {}
             Button(t("Save My Changes", "保存我的更改"), role: .destructive) {
-                guard let saved, overwriteRevision == model.status["reserve_revision"] as? String else {
+                guard overwriteRevision == model.status["reserve_revision"] as? String else {
                     model.errorMessage = t("Settings changed again. Review the latest values.", "设置再次变更，请重新核对。")
                     return
                 }
-                save(saved)
+                save(allowConflict: true)
             }
         } message: {
             if let saved {
@@ -994,16 +1195,8 @@ private struct RunnerResources: View {
         return lines.joined(separator: "\n")
     }
 
-    private func save(_ saved: RunnerPolicy) {
-        guard valid, let cpu, let memory else { return }
-        var fields = ["cpu": String(cpu), "memory_mib": String(memory)]
-        if let revision = model.status["reserve_revision"] as? String { fields["revision"] = revision }
-        if draft.ac != saved.ac { fields["only_on_ac"] = String(draft.ac) }
-        if draft.slots != saved.slots { fields["max_runners"] = String(draft.slots) }
-        if draft.warmPool != saved.warmPool { fields["warm_pool"] = String(draft.warmPool) }
-        if draft.smart != saved.smart { fields["smart_sharing"] = String(draft.smart) }
-        if draft.idle != saved.idle { fields["idle_only"] = String(draft.idle) }
-        if draft.hours != saved.hours { fields["schedule"] = draft.hours.schedule }
+    private func save(allowConflict: Bool = false) {
+        guard let fields = edits.reserveFields(model.status, allowConflict: allowConflict) else { return }
         model.perform("reserve", fields)
     }
 

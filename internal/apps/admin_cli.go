@@ -163,6 +163,10 @@ func (c *control) cliInvite(w http.ResponseWriter, r *http.Request, command stri
 }
 
 func deviceReport(hosts []deviceapi.DeviceSnapshot, lang string) map[string]any {
+	return map[string]any{"devices": reportedDeviceRows(hosts, lang, nil)}
+}
+
+func reportedDeviceRows(hosts []deviceapi.DeviceSnapshot, lang string, active map[string]int) []map[string]any {
 	devices := make([]map[string]any, 0, len(hosts))
 	for _, h := range hosts {
 		var lastSeen *time.Time
@@ -179,9 +183,12 @@ func deviceReport(hosts []deviceapi.DeviceSnapshot, lang string) map[string]any 
 				row["sharing_reason"] = nativeText(lang, localui.SharingReason(h.Sharing.Reason))
 			}
 		}
+		if active != nil {
+			row["active_assignments"] = active[h.ID]
+		}
 		devices = append(devices, row)
 	}
-	return map[string]any{"devices": devices}
+	return devices
 }
 
 func (c *control) cliStatus(w http.ResponseWriter) {

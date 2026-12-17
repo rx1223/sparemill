@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
+	"time"
 
 	"github.com/rx1223/sparemill/internal/localui"
 )
@@ -20,22 +22,32 @@ func nativeText(lang, text string) string {
 func (p *runnerPanel) DesktopSnapshot(lang string) (any, map[string]any) {
 	s := p.app.snapshot()
 	m := p.MenuState()
+	var resumeReason string
+	if m.ResumePending {
+		resumeReason = nativeText(lang, strings.TrimPrefix(s.Message, resumeRetryNotice))
+	}
 	s.Message = nativeText(lang, s.Message)
 	for i := range s.Connections {
 		s.Connections[i].ConnectionHint = nativeText(lang, s.Connections[i].ConnectionHint)
 	}
 	status := struct {
 		runnerSnapshot
-		CanStart        bool   `json:"can_start"`
-		CanPause        bool   `json:"can_pause"`
-		CanSetTimer     bool   `json:"can_set_timer"`
-		CanRecover      bool   `json:"can_recover"`
-		NextAction      string `json:"next_action"`
-		ReserveRevision string `json:"reserve_revision"`
-		SharingReason   string `json:"sharing_reason,omitempty"`
+		CanStart        bool       `json:"can_start"`
+		CanPause        bool       `json:"can_pause"`
+		CanSetTimer     bool       `json:"can_set_timer"`
+		CanRecover      bool       `json:"can_recover"`
+		ResumePending   bool       `json:"resume_pending"`
+		ResumeRetryAt   *time.Time `json:"resume_retry_at,omitempty"`
+		ResumeReason    string     `json:"resume_reason,omitempty"`
+		NextAction      string     `json:"next_action"`
+		ReserveRevision string     `json:"reserve_revision"`
+		SharingReason   string     `json:"sharing_reason,omitempty"`
 	}{
 		runnerSnapshot: s, CanStart: m.CanStart, CanPause: m.CanPause, CanSetTimer: m.CanSetTimer,
 		CanRecover:      s.phase == "" && s.State == "error",
+		ResumePending:   m.ResumePending,
+		ResumeRetryAt:   m.ResumeRetryAt,
+		ResumeReason:    resumeReason,
 		NextAction:      nativeText(lang, s.nextAction()),
 		ReserveRevision: s.reserveRevision(),
 		SharingReason:   nativeText(lang, s.sharingReason()),
@@ -69,6 +81,8 @@ func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields 
 		return nil, a.setShareAtLogin(*enabled)
 	case "login-start":
 		return nil, a.queueResume(true)
+	case "retry-resume", "cancel-resume":
+		return nil, a.controlResume(ctx, command == "retry-resume")
 	case "check-connections":
 		// Wake the existing heartbeat loop. Never start a second simultaneous
 		// probe or send credentials to an address provided by the UI.
@@ -78,7 +92,7 @@ func (p *runnerPanel) DesktopAction(ctx context.Context, command string, fields 
 		return nil, a.connectionAction(fields["id"], fields["action"])
 	case "pair":
 		form := make(url.Values)
-		for _, k := range []string{"url", "name", "code", "share", "add", "connection_id"} {
+		for _, k := range []string{"url", "name", "code", "share", "add", "connection_id", "repair_primary"} {
 			form.Set(k, fields[k])
 		}
 		r := (&http.Request{PostForm: form}).WithContext(ctx)

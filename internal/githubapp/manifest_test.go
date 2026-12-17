@@ -173,7 +173,7 @@ func TestPrivateAppRegistration(t *testing.T) {
 				}
 				fmt.Fprintf(w, `{"login":%q,"type":%q}`, strings.ToLower(tc.owner), tc.kind)
 			})
-			endpoint, manifest, err := Registration(context.Background(), tc.owner+"/private-project", state, testManifestCallback, "abc123", tc.preview)
+			endpoint, manifest, err := Registration(context.Background(), tc.owner+"/private-project", state, testManifestCallback, "abc123", RegistrationOptions{WorkflowRead: tc.preview})
 			u, parseErr := url.Parse(endpoint)
 			if err != nil || parseErr != nil || u.Scheme != "https" || u.Host != "github.com" || u.Path != tc.path ||
 				u.Query().Get("state") != state || len(u.Query()) != 1 {
@@ -215,7 +215,7 @@ func TestManifestRejectsUnverifiedOwner(t *testing.T) {
 		mockAPI(t, func(w http.ResponseWriter, r *http.Request) {
 			io.WriteString(w, body)
 		})
-		u, manifest, err := Registration(context.Background(), "team/project", "challenge-state-0123456789abcdef", testManifestCallback, "abc123", false)
+		u, manifest, err := Registration(context.Background(), "team/project", "challenge-state-0123456789abcdef", testManifestCallback, "abc123", RegistrationOptions{})
 		if err == nil || u != "" || manifest != "" || strings.Contains(err.Error(), "secret-sentinel") {
 			t.Fatal("owner lookup must fail closed without exposing response details")
 		}
@@ -271,7 +271,7 @@ func TestManifestRejectsUnsafeInputAndRedirect(t *testing.T) {
 		{"team/project", "http://127.0.0.1:8786@remote.invalid/github-app/return"},
 		{"team/project", testManifestCallback + "?forward=1"},
 	} {
-		if _, _, err := Registration(context.Background(), tc.repo, "challenge-state-0123456789abcdef", tc.redirect, "abc123", false); err == nil {
+		if _, _, err := Registration(context.Background(), tc.repo, "challenge-state-0123456789abcdef", tc.redirect, "abc123", RegistrationOptions{}); err == nil {
 			t.Error("unsafe manifest callback or repository accepted")
 		}
 	}

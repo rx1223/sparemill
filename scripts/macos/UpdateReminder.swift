@@ -8,7 +8,7 @@ final class UpdateReminder {
     private var display: NSNumber?
     private var bottomSlot: FileHandle?
 
-    func show(role: String, chinese: Bool, version: String, busy: Bool, seconds: Int?, manual: Bool = false,
+    func show(role: String, chinese: Bool, version: String, busy: Bool, draft: NativeSection?, seconds: Int?, manual: Bool = false,
               onUpdate: @escaping () -> Void, onLater: @escaping () -> Void) {
         let screens = NSScreen.screens
         let number = NSDeviceDescriptionKey("NSScreenNumber")
@@ -21,7 +21,7 @@ final class UpdateReminder {
         }
 
         let card = ReminderCard(role: role, chinese: chinese, version: version, busy: busy,
-                                seconds: seconds, manual: manual, onUpdate: onUpdate, onLater: onLater)
+                                draft: draft, seconds: seconds, manual: manual, onUpdate: onUpdate, onLater: onLater)
         let window = panel ?? ReminderPanel(card: card, size: size)
         if panel != nil { window.host.rootView = card }
         panel = window
@@ -84,6 +84,7 @@ private struct ReminderCard: View {
     let chinese: Bool
     let version: String
     let busy: Bool
+    let draft: NativeSection?
     let seconds: Int?
     let manual: Bool
     let onUpdate: () -> Void
@@ -99,6 +100,11 @@ private struct ReminderCard: View {
             return chinese ? "发现新版本，请查看更新并确认安装。"
                            : "A new version is available. Review and confirm the update to install it."
         }
+        if let draft {
+            let name = draft.title(chinese)
+            return chinese ? "请先处理「\(name)」中未完成的编辑，之后再自动重启。"
+                           : "Finish editing in \(name) before restarting."
+        }
         if busy {
             return chinese ? "空闲后将自动更新，当前任务不会中断。"
                            : "SpareMill will update when idle. Running jobs won’t be interrupted."
@@ -113,6 +119,7 @@ private struct ReminderCard: View {
 
     private var action: String {
         if manual { return chinese ? "查看更新" : "View Update" }
+        if draft != nil { return chinese ? "查看编辑" : "Review Changes" }
         if busy || seconds == nil { return chinese ? "空闲时更新" : "Update When Idle" }
         return chinese ? "立即更新" : "Update Now"
     }

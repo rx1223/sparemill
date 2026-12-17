@@ -28,6 +28,72 @@ func (f *upgradeFixture) UpdateDrain(enable bool) (int, bool) {
 func (f *upgradeFixture) UpdateWasSharing() bool   { return f.sharing }
 func (f *upgradeFixture) ResumeAfterUpdate() error { f.resumed++; return nil }
 
+func TestNativeManualCheckDoesNotDrainUntilInstall(t *testing.T) {
+	for _, role := range []string{"runner", "coordinator"} {
+		t.Run(role, func(t *testing.T) {
+			dir := t.TempDir()
+			language, err := newLanguagePreference(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			gate := &upgradeFixture{menuFixture: menuFixture{MenuState{Role: role}}, jobs: 2}
+			version := "99.1.1"
+			var actions []updateAction
+			u := newDesktopUpdates(context.Background(), role, dir, func(context.Context, string) (*updatefeed.Feed, error) {
+				return &updatefeed.Feed{Version: version, URL: "http://127.0.0.1/test"}, nil
+			}, func(_ context.Context, _ string, action updateAction) int {
+				actions = append(actions, action)
+				return 0
+			})
+			defer u.close()
+			h := desktopCommands(gate, language, u, nil)
+			run := func(command, v string) MenuState {
+				t.Helper()
+				data, _ := json.Marshal(desktopRequest{Command: command, Fields: map[string]string{"version": v}})
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, httptest.NewRequest("POST", "/cli/desktop", strings.NewReader(string(data))))
+				var state MenuState
+				if err := json.Unmarshal(w.Body.Bytes(), &state); err != nil {
+					t.Fatal(err)
+				}
+				return state
+			}
+			run("update-probe", "")
+			if check := completedCheck(t, u); check.Candidate != version || check.Staged || check.Automatic || gate.drain ||
+				len(actions) != 1 || actions[0] != probeUpdate {
+				t.Fatal(check, actions)
+			}
+			if state := run("refresh", ""); state.UpdateReady || state.UpdateTarget != "" || state.Datasets["updates"].(map[string]any)["candidate"] != version {
+				t.Fatal(state)
+			}
+			if state := run("update-install", "99.2.0"); state.Error == "" || gate.drain {
+				t.Fatal("installed a version the user did not select")
+			}
+			old := version
+			version = "99.1.2"
+			run("update-install", old)
+			if check := completedCheck(t, u); check.Staged || check.Candidate != "" || gate.drain || len(actions) != 1 {
+				t.Fatal("feed changed", check)
+			}
+			run("update-probe", "")
+			if completedCheck(t, u).Candidate != version {
+				t.Fatal("probe did not refresh")
+			}
+			run("update-install", version)
+			if check := completedCheck(t, u); !check.Staged || !gate.drain || check.Target != version || actions[len(actions)-1] != stageWithAuthorization {
+				t.Fatal(check, actions)
+			}
+			if run("refresh", "").UpdateReady {
+				t.Fatal("must wait for active jobs")
+			}
+			gate.jobs = 0
+			if !run("refresh", "").UpdateReady {
+				t.Fatal("no idle restart after confirmation")
+			}
+		})
+	}
+}
+
 func TestSmartRestart(t *testing.T) {
 	for _, role := range []string{"runner", "coordinator"} {
 		for _, start := range []string{"idle", "busy"} {
@@ -278,6 +344,9 @@ func TestManualReminderDoesNotDrain(t *testing.T) {
 	u.gate = f
 	updateForm(t, u, "enable")
 	completedCheck(t, u)
+	if !strings.Contains(u.nativeView("en")["message"].(string), "macOS approval") {
+		t.Fatal("native UI lost the reason manual approval is needed")
+	}
 	var m MenuState
 	u.desktopPoll(false, &m)
 	if m.UpdateTarget != "99.1.1" || !m.UpdateManual || m.UpdateReady || f.drain {

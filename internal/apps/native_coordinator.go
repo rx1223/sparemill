@@ -129,6 +129,35 @@ func nativeSettingsRevision(s coordinator.Settings) string {
 		s.AutoRetryRunnerLoss, s.TrustedBranches, s.Docker, s.HostedFallback, s.SmartFallback, s.SmartScheduling, s.SchedulingMinCPUs)
 }
 
+// Revocation applies across the entire Coordinator. Count by device ID, even
+// when two Macs have the same name. Omit the count if any engine is unknown.
+func (c *control) deviceAssignments(engine *coordinator.Coordinator) map[string]int {
+	counts := make(map[string]int)
+	if c.hub == nil {
+		if engine != nil {
+			engine.AddActiveByDevice(counts)
+		}
+		return counts
+	}
+	for _, repo := range c.hub.snapshot().Repositories {
+		if repo.Settings.Repository == "" {
+			continue
+		}
+		e := repo.panel.routing.Load()
+		if e == nil {
+			return nil
+		}
+		e.AddActiveByDevice(counts)
+	}
+	return counts
+}
+
+// A status poll may report availability, never the invitation itself.
+type desktopInvite struct {
+	deviceapi.Invitation
+	CopyAvailable bool `json:"can_copy"`
+}
+
 func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
 	status, revision := c.statusWithRevision()
 	status["configuration_revision"] = revision
@@ -153,7 +182,15 @@ func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
 	c.mu.RUnlock()
 	status["app_setup"], status["app_setup_error"], status["app_repository"] = setup.Stage, nativeText(lang, setup.Error), setup.Repository
 	status["address"] = address
-	data := map[string]any{"cache": map[string]any{"recipes": coordinator.CacheRecipes()}, "devices": deviceReport(devices, lang), "invites": map[string]any{"invites": c.reg.Invitations()}}
+	invites := []desktopInvite{}
+	for _, i := range c.reg.Invitations() {
+		invites = append(invites, desktopInvite{i, i.CanCopy})
+	}
+	data := map[string]any{
+		"cache":   map[string]any{"recipes": coordinator.CacheRecipes()},
+		"devices": map[string]any{"devices": reportedDeviceRows(devices, lang, c.deviceAssignments(engine))},
+		"invites": map[string]any{"invites": invites},
+	}
 	if c.smoke != nil {
 		data["smoke"] = c.smokeReport(c.smoke.Current(), lang)
 	}
@@ -257,6 +294,23 @@ func (c *control) DesktopAction(ctx context.Context, action string, f map[string
 			return nil, errors.New("仓库设置已在别处更改，请重新载入后再保存。")
 		}
 		return nil, c.applyLocked(coordinator.Settings{AuthMode: f["auth_mode"], Repository: f["repository"], GitHubToken: strings.TrimSpace(f["token"]), CPUs: cpus, MemoryMiB: mem, DefaultArch: f["default_arch"]}, true, options)
+	// Existing devices and invites outlive the last repository.
+	case "revoke":
+		if f["id"] == "" {
+			return nil, errors.New("请输入要撤销的设备 ID")
+		}
+		ok, e := c.reg.Revoke(f["id"])
+		return map[string]bool{"revoked": ok}, e
+	case "invite-revoke":
+		return nil, c.reg.RevokeInvite(f["id"])
+	case "invite-copy":
+		if id := f["id"]; id != "" {
+			issued := c.reg.PanelBatch(id)
+			if len(issued) == 1 && issued[0].ID == id {
+				return map[string]string{"id": id, "text": issued[0].Text()}, nil
+			}
+		}
+		return nil, errors.New("此邀请已失效或无法再次复制，请检查邀请状态")
 	case "jobs", "devices", "invites":
 		return nil, nil
 	}
@@ -301,14 +355,6 @@ func (c *control) DesktopAction(ctx context.Context, action string, f map[string
 		return c.inviteNetworkAction(ctx, action, f["address"], f["confirmed"] == "true", lang)
 	case "suggest-address":
 		return map[string]string{"address": c.suggestInviteAddress(ctx)}, nil
-	case "revoke":
-		if f["id"] == "" {
-			return nil, errors.New("请输入要撤销的设备 ID")
-		}
-		ok, e := c.reg.Revoke(f["id"])
-		return map[string]bool{"revoked": ok}, e
-	case "invite-revoke":
-		return nil, c.reg.RevokeInvite(f["id"])
 	case "invite", "invite-reissue":
 		var issued []deviceapi.IssuedInvite
 		if action == "invite-reissue" {
@@ -395,7 +441,8 @@ func (c *control) DesktopAction(ctx context.Context, action string, f map[string
 			if name == "" {
 				name = j.Key
 			}
-			rows = append(rows, map[string]any{"name": name, "key": j.Key, "current": j.Before, "recommended": j.Replacement(row.Suggested.Label), "reason": nativeText(lang, j.Problem)})
+			rows = append(rows, map[string]any{"name": name, "key": j.Key, "current": j.Before,
+				"recommended": j.Replacement(row.Suggested.Label), "routing": j.Routing(row.Suggested.Label), "reason": nativeText(lang, j.Problem)})
 		}
 		return map[string]any{"name": review.File.Name, "path": review.File.Path, "view_url": review.ViewURL, "edit_url": review.EditURL, "warning": nativeText(lang, review.Notice), "jobs": rows}, nil
 	default:

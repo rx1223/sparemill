@@ -167,5 +167,130 @@ enum RunnerModelChecks {
         smart.sync(state)
         precondition(!smart.draft.smart && smart.draft.cpu == 3 && smart.hasChanges)
         print("Smart Sharing draft, save and concurrent edits passed.")
+        checkSharing()
+        checkPairing()
+        checkDrafts()
+    }
+
+    private static func checkSharing() {
+        var status: [String: Any] = ["state": "paused", "resume_pending": true, "can_start": true, "can_pause": true]
+        let pending = RunnerSharingActions(status, hasEnabledTeam: true)
+        precondition(pending.resuming && !pending.sharingEnabled && !pending.canPair && !pending.timedPauses)
+        status["resume_pending"] = false
+        status["resume_at"] = "2026-12-17T07:12:00Z"
+        let paused = RunnerSharingActions(status, hasEnabledTeam: true)
+        precondition(!paused.resuming && !paused.sharingEnabled && !paused.canPair)
+        status = ["state": "accepting", "can_set_timer": true, "can_pause": true]
+        let allPaused = RunnerSharingActions(status, hasEnabledTeam: false)
+        precondition(allPaused.sharingEnabled && !allPaused.timedPauses && !allPaused.canPair)
+        precondition(RunnerSharingActions(status, hasEnabledTeam: true).timedPauses)
+        status["can_set_timer"] = false
+        precondition(RunnerSharingActions(status, hasEnabledTeam: false).sharingEnabled)
+        let activity = LocalRunnerActivity(["running_count": 0, "max_runners": 4, "allocated_cpu": 2, "allocated_memory_mib": 3584])!
+        precondition(activity.summary(chinese: false) == "0 running · 4 maximum")
+        precondition(activity.summary(chinese: true) == "运行中 0 台 · 上限 4 台")
+        precondition(activity.allocation?.hasSuffix(" GiB") == true)
+        precondition(RunnerSize.limit(totalCPU: 8, totalMemory: 16384, reservedCPU: 2, reservedMemory: 4096) == "6 vCPU · 12 GiB")
+        print("Resume, pause, VM count and sharing limit checks passed.")
+    }
+
+    private static func checkPairing() {
+        let primary = NativeConnection(["id": "a", "coordinator_url": "https://a.test", "selected": true, "busy": true])!
+        let secondary = NativeConnection(["id": "b", "coordinator_url": "https://b.test", "paused": true])!
+        let target = RunnerRepairTarget(secondary)
+        let fields = target.fields(in: [primary, secondary], macPaused: false, sharing: true)
+        precondition(fields == ["connection_id": "b", "repair_primary": "false"])
+        for field in ["busy", "draining", "selected", "paused"] {
+            var changed = secondary.record
+            changed[field] = field != "paused"
+            let updated = NativeConnection(changed)!
+            precondition(target.fields(in: [updated, primary], macPaused: false, sharing: true) == nil)
+            if field == "paused" {
+                precondition(target.fields(in: [updated], macPaused: true, sharing: false) == fields)
+            }
+        }
+        precondition(target.resolve(in: [primary]) == nil)
+        precondition(target.resolve(in: [NativeConnection(["id": "b", "coordinator_url": "https://c.test"])!]) == nil)
+        var calls: [String] = []
+        let model = NativePanelModel(role: "runner", send: { op, _ in calls.append(op) })
+        model.receive(["command": "refresh", "status": ["paired": false, "state": "paused"]])
+        precondition(model.section == .connection)
+        model.pairDeviceName = "Desk"
+        model.pairAddress = "https://example.test"
+        model.pairingHasSecret = true
+        model.confirmRestartIfIdle(hidden: false)
+        model.navigate(.general)
+        precondition(model.showDiscard && model.section == .connection && calls.isEmpty)
+        model.discardAndNavigate()
+        precondition(!model.pairingHasSecret && model.section == .general)
+        model.navigate(.connection)
+        precondition(model.pairAddress == "https://example.test" && model.pairDeviceName == "Desk")
+        model.perform("pair")
+        precondition(model.performingAction)
+        model.receive(["command": "pair", "disconnected": true])
+        precondition(model.busy && !model.performingAction && !model.errorMessage.isEmpty)
+        model.perform("pair")
+        model.refresh(manual: true)
+        precondition(calls == ["pair", "refresh"])
+        print("Targeted repair, first invitation, draft navigation and disconnected pairing checks passed.")
+    }
+
+    private static func checkDrafts() {
+        let status: [String: Any] = [
+            "paired": true, "state": "paused", "capacity_known": true,
+            "total_cpu": 8, "total_memory_mib": 32768,
+            "reserve_cpu": 2, "reserve_memory_mib": 8192, "reserve_revision": "r1",
+        ]
+        for start in ["start", "pair", "retry-resume"] {
+            var calls: [(String, [String: String])] = []
+            let model = NativePanelModel(role: "runner", send: { calls.append(($0, $1)) })
+            var initial = status
+            if start == "pair" { initial["paired"] = false }
+            model.receive(["command": "refresh", "status": initial])
+            model.runnerEdits.cpuText = "6"
+            model.runnerEdits.draft.cpu = 6
+            let fields = start == "pair" ? ["share": "start", "code": "example", "url": "https://example.test"] : [:]
+            model.perform(start, fields)
+            precondition(calls.isEmpty && model.showStartChoice && model.canSaveAndStart)
+            model.resolveStart(save: nil)
+            precondition(!model.showStartChoice && calls.isEmpty && model.runnerEdits.hasChanges)
+            model.perform(start, fields)
+            model.resolveStart(save: true)
+            precondition(calls.count == 1 && calls[0].0 == "reserve")
+            precondition(calls[0].1 == ["cpu": "6", "memory_mib": "8192", "revision": "r1"])
+            model.receive(["command": "reserve", "error": "failed", "status": initial])
+            precondition(calls.count == 1 && model.runnerEdits.hasChanges && !model.busy)
+            model.perform(start, fields)
+            model.resolveStart(save: true)
+            model.receive(["command": "reserve", "status": initial])
+            precondition(calls.count == 2 && model.runnerEdits.hasChanges && !model.errorMessage.isEmpty)
+            model.perform(start, fields)
+            model.resolveStart(save: true)
+            var saved = initial
+            saved["reserve_cpu"] = 6
+            model.receive(["command": "reserve", "status": saved])
+            precondition(calls.map { $0.0 } == ["reserve", "reserve", "reserve", start])
+            precondition(calls[3].1 == fields && !model.runnerEdits.hasChanges)
+        }
+        var calls: [String] = []
+        let model = NativePanelModel(role: "runner", send: { op, _ in calls.append(op) })
+        model.receive(["command": "refresh", "status": status])
+        model.runnerEdits.cpuText = ""
+        model.perform("start")
+        precondition(!model.canSaveAndStart && model.showStartChoice)
+        model.resolveStart(save: false)
+        precondition(calls == ["start"] && model.runnerEdits.hasChanges)
+        let edits = RunnerResourceEdits()
+        edits.sync(status)
+        edits.cpuText = "6"
+        edits.draft.cpu = 6
+        var external = status
+        external["reserve_cpu"] = 4
+        external["reserve_revision"] = "r2"
+        edits.sync(external)
+        precondition(edits.conflict && edits.reserveFields(external) == nil)
+        precondition(edits.reserveFields(external, allowConflict: true)?["revision"] == "r2")
+        precondition(edits.reserveFields(status, allowConflict: true) == nil)
+        print("Saved, unsaved, invalid, failed and conflicting limits before starting checks passed.")
     }
 }

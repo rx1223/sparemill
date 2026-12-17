@@ -152,6 +152,14 @@ func TestScheduledUpdateDismissesObsoleteTimers(t *testing.T) {
 	if startup == nil || requests.Load() != 0 {
 		t.Fatal("missing startup delay")
 	}
+	before := u.snapshot().NextCheck
+	if err := u.nativeCheck(false, ""); err != nil {
+		t.Fatal(err)
+	}
+	if v := completedCheck(t, u); v.NextCheck != before || v.Staged || requests.Load() != 1 {
+		t.Fatal("a check-only probe changed the automatic schedule", v)
+	}
+	requests.Store(0)
 	updateForm(t, u, "check")
 	v := completedCheck(t, u)
 	if v.NextCheck == "" || v.RateLimited || !v.Automatic {

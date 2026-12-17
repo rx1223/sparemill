@@ -327,6 +327,86 @@ func TestRunnerConnectionMigrationAndCrashReceipt(t *testing.T) {
 	}
 }
 
+func TestRunnerRepairPausedTeamDuringOtherTeamCleanup(t *testing.T) {
+	first, second := newTeamFixture(t, "alpha"), newTeamFixture(t, "beta")
+	a := &runnerApp{ctx: context.Background(), dir: t.TempDir(), phase: "share",
+		status:       worker.Status{State: "cleanup", ActiveVMs: 1},
+		activeLeases: map[string]string{"team/first/one": "first"},
+		connection:   "connected", presence: map[string]runnerPresence{"second": {result: "access_denied"}}}
+	primary := runnerTeam{ID: "first", Name: "Alpha Mac", Token: first.token, CoordinatorURL: first.URL}
+	other := runnerTeam{ID: "second", Name: "Beta Mac", Token: "revoked", CoordinatorURL: second.URL, PairingDigest: invitationDigest("used")}
+	a.prefs.setTeams([]runnerTeam{primary, other})
+	a.prefs.ShareAtLogin = true
+	panel := &runnerPanel{app: a}
+	fields := map[string]string{"connection_id": other.ID, "repair_primary": "false", "url": second.URL, "code": "invitation-beta"}
+	pair := func() error {
+		_, err := panel.DesktopAction(a.ctx, "pair", fields, "en")
+		return err
+	}
+	blocked := func() {
+		t.Helper()
+		if err := pair(); err == nil || second.pairs.Load() != 0 || first.pairs.Load() != 0 {
+			t.Fatal("unsafe repair consumed an invitation or reported success")
+		}
+	}
+	blocked() // Not paused.
+	loginAction(t, panel, "connection", map[string]string{"action": "pause", "id": other.ID})
+	a.activeLeases["team/second/two"] = other.ID
+	blocked() // Paused but still working or cleaning up.
+	delete(a.activeLeases, "team/second/two")
+	fields["repair_primary"] = "true"
+	blocked() // Selection changed since the form was opened.
+	fields["repair_primary"] = "false"
+	fields["url"] = first.URL
+	blocked() // The address is already paired with another team.
+	fields["url"] = second.URL
+	fields["code"] = "used"
+	if err := pair(); err == nil || !strings.Contains(err.Error(), "新邀请") || a.pairResult != "invitation_rejected" ||
+		a.prefs.OtherTeams[0].Token != other.Token || second.pairs.Load() != 0 {
+		t.Fatal("revoked secondary pairing accepted the previously consumed invitation", err)
+	}
+	fields["code"] = "invitation-beta"
+	requireOK(t, pair())
+	var saved runnerPrefs
+	requireOK(t, store.Load(filepath.Join(a.dir, "runner.json"), &saved))
+	teams := saved.teams()
+	if len(teams) != 2 || teams[0] != primary || teams[1].ID == other.ID || teams[1].Name != other.Name ||
+		teams[1].Token != second.token || !teams[1].Paused || !saved.ShareAtLogin || a.connection != "connected" ||
+		a.activeFor(primary.ID) != 1 || a.phase != "share" || a.status.State != "cleanup" || second.pairs.Load() != 1 {
+		t.Fatal("repair changed the primary, another job, or the target's pause policy")
+	}
+	if err := pair(); err == nil || second.pairs.Load() != 1 {
+		t.Fatal("a stale repair form replaced the new pairing")
+	}
+	router := runnerRouter{app: a}
+	if _, _, err := router.route("team/second/old"); err == nil {
+		t.Fatal("the retired team's cleanup was routed to the new pairing")
+	}
+}
+
+func TestRunnerRepairRevokedPrimaryRequiresNewInvitation(t *testing.T) {
+	server := newTeamFixture(t, "new")
+	a := &runnerApp{ctx: context.Background(), dir: t.TempDir(), connection: "access_denied",
+		prefs: runnerPrefs{Name: "Mac", Token: "revoked", CoordinatorURL: server.URL, PairingDigest: invitationDigest("old")}}
+	p := &runnerPanel{app: a}
+	for _, fields := range []map[string]string{
+		{"url": server.URL, "code": "old", "connection_id": legacyTeamID},
+		{"url": server.URL, "code": "old", "add": "true"},
+		{"url": server.URL, "code": "old", "name": "renamed"},
+	} {
+		_, err := p.DesktopAction(a.ctx, "pair", fields, "en")
+		if err == nil || !strings.Contains(err.Error(), "新邀请") || a.prefs.Token != "revoked" ||
+			a.pairResult != "invitation_rejected" || server.pairs.Load() != 0 {
+			t.Fatal("revoked primary pairing was treated as a successful duplicate")
+		}
+	}
+	loginAction(t, p, "pair", map[string]string{"url": server.URL, "code": "invitation-new", "connection_id": legacyTeamID})
+	loginAction(t, p, "pair", map[string]string{"url": server.URL, "code": "invitation-new", "add": "true"})
+	if server.pairs.Load() != 1 || a.connection != "" || a.prefs.Token != server.token || a.pairResult != "paired" {
+		t.Fatal("new invitation did not restore normal idempotent pairing")
+	}
+}
+
 func TestRunnerConnectionOfflineReceiptOnlyBlocksOwner(t *testing.T) {
 	a, b := newTeamFixture(t, "alpha"), newTeamFixture(t, "beta")
 	dir := t.TempDir()
@@ -352,7 +432,7 @@ func TestRunnerConnectionOfflineReceiptOnlyBlocksOwner(t *testing.T) {
 }
 
 func TestRunnerConnectionsPauseWinsInflightClaim(t *testing.T) {
-	for _, action := range []string{"pause", "disconnect"} {
+	for _, action := range []string{"pause", "disconnect", "repair"} {
 		t.Run(action, func(t *testing.T) {
 			started, respond := make(chan struct{}), make(chan struct{})
 			var n atomic.Int32
@@ -381,7 +461,22 @@ func TestRunnerConnectionsPauseWinsInflightClaim(t *testing.T) {
 				t.Error("concurrent claim acquired the same host slot")
 			}
 			p := &runnerPanel{app: app}
-			_, err := p.DesktopAction(app.ctx, "connection", map[string]string{"id": "late", "action": action}, "en")
+			var err error
+			if action == "repair" {
+				replacement := newTeamFixture(t, "replacement")
+				_, err = p.DesktopAction(app.ctx, "connection", map[string]string{"id": "late", "action": "pause"}, "en")
+				if err == nil {
+					_, err = p.DesktopAction(app.ctx, "pair", map[string]string{
+						"connection_id": "late", "repair_primary": "true", "name": "Mac",
+						"url": replacement.URL, "code": "invitation-replacement",
+					}, "en")
+				}
+				if app.prefs.Token != replacement.token || !app.prefs.Paused {
+					t.Error("replacement changed admission policy or lost credentials")
+				}
+			} else {
+				_, err = p.DesktopAction(app.ctx, "connection", map[string]string{"id": "late", "action": action}, "en")
+			}
 			close(respond)
 			if err != nil || <-result != nil || n.Load() != 1 {
 				t.Fatal("late registration was not retired")

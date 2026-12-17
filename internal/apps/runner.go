@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -251,17 +252,23 @@ func (a *runnerApp) pair(r *http.Request) error {
 	default:
 		return a.recordPair("incomplete_invitation", "请复制完整的团队邀请，包含 Coordinator 地址和一个配对码")
 	}
-	a.mu.Lock()
 	name := strings.TrimSpace(r.PostForm.Get("name"))
-	if name == "" {
-		name = a.prefs.Name
-	}
-	a.mu.Unlock()
 	add := r.PostForm.Get("add")
-	if add != "" && add != "true" && add != "false" {
+	target, primary := r.PostForm.Get("connection_id"), r.PostForm.Get("repair_primary")
+	if add != "" && add != "true" && add != "false" ||
+		primary != "" && (target == "" || primary != "true" && primary != "false") ||
+		target != "" && (add == "true" || r.PostForm.Get("share") == "start") {
 		return errors.New("未知团队连接操作")
 	}
-	if err := a.pairTeam(r.Context(), address, name, code, add == "true", r.PostForm.Get("connection_id")); err != nil {
+	if name == "" {
+		a.mu.Lock()
+		name = a.prefs.Name
+		if t, ok := a.prefs.team(target); ok {
+			name = t.Name
+		}
+		a.mu.Unlock()
+	}
+	if err := a.pairAt(r.Context(), address, name, code, add == "true", target, primary == "false"); err != nil {
 		return err
 	}
 	if r.PostForm.Get("share") != "start" {
@@ -282,11 +289,18 @@ func (a *runnerApp) pairDevice(ctx context.Context, address, name, code string) 
 	return a.pairTeam(ctx, address, name, code, false, "")
 }
 
-// All callers hold actions throughout the pairing request. Adding a team while
-// sharing never starts another worker or changes the primary connection.
+// Legacy clients address the primary only. Never reinterpret their stale
+// request as permission to change a connection that is no longer primary.
 func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, add bool, target string) error {
+	return a.pairAt(ctx, address, name, code, add, target, false)
+}
+
+// All callers hold actions throughout pairing. A paused team stays paused,
+// so the router cannot accept a late claim for it while we contact its API.
+func (a *runnerApp) pairAt(ctx context.Context, address, name, code string, add bool, target string, secondary bool) error {
 	a.mu.Lock()
 	p, phase, closed, recoveryFailed := a.prefs, a.phase, a.closed || a.updateReady, a.recoveryFailed
+	views := a.connectionViews()
 	a.mu.Unlock()
 	if closed || a.ctx.Err() != nil {
 		return errors.New("程序正在退出")
@@ -300,26 +314,37 @@ func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, ad
 	}
 	digest := invitationDigest(code)
 	teams := p.teams()
-	if target != "" && (len(teams) == 0 || target != teams[0].ID) {
-		return errors.New("找不到此团队连接，请刷新后重试")
+	index := 0
+	if target != "" {
+		index = slices.IndexFunc(teams, func(t runnerTeam) bool { return t.ID == target })
+		if add || index < 0 || (index != 0) != secondary {
+			return errors.New("找不到此团队连接，请刷新后重试")
+		}
 	}
 	for i, t := range teams {
 		if teamAddress(t.CoordinatorURL) != teamAddress(address) {
 			continue
 		}
+		if t.PairingDigest == digest && views[i].CoordinatorState == "access_denied" {
+			return a.recordPair("invitation_rejected", "这份邀请已用过，请向管理员索取新邀请")
+		}
 		if t.Name == name && t.PairingDigest == digest && !t.Draining {
-			if add || i == 0 {
+			if add || i == index {
 				return a.recordPair("paired", "")
 			}
 		}
-		if i != 0 || add {
+		if i != index || add {
 			return errors.New("已连接此管理端。如需修复，请暂停共享并重新配对")
 		}
 	}
-	if phase != "" && (!add || phase != "share") {
+	if !add && len(teams) > 0 && (views[index].Busy || teams[index].Draining ||
+		phase == "share" && (target == "" || !teams[index].Paused)) {
+		return errors.New("请先暂停此团队，等待任务和清理结束后再重新配对")
+	}
+	if phase != "" && phase != "share" {
 		return errors.New("请先暂停共享并等待当前操作结束")
 	}
-	if add && p.ResumeAt != nil {
+	if (add || target != "") && p.ResumeAt != nil {
 		return errors.New("添加新团队前，请先取消定时恢复")
 	}
 	client, err := deviceapi.NewClient(address, "")
@@ -348,15 +373,22 @@ func (a *runnerApp) pairTeam(ctx context.Context, address, name, code string, ad
 	if add || len(teams) == 0 {
 		teams = append(teams, team)
 	} else {
-		if teamAddress(teams[0].CoordinatorURL) != teamAddress(team.CoordinatorURL) {
+		if teamAddress(teams[index].CoordinatorURL) != teamAddress(team.CoordinatorURL) {
 			p.ShareAtLogin = false
 		}
-		team.Paused = teams[0].Paused
-		teams[0] = team
+		team.Paused = teams[index].Paused
+		teams[index] = team
 	}
 	p.setTeams(teams)
 	p.ResumeAt = nil // Consent to resume on the previous team does not transfer.
 	a.mu.Lock()
+	// A worker failure while pairing may have started a recovery requirement.
+	// Never replace the owner of an unfinished VM or its cleanup journal.
+	if a.closed || a.updateReady || a.recoveryFailed || a.phase == "recover" ||
+		(target != "" && a.activeFor(target) != 0) {
+		a.mu.Unlock()
+		return a.recordPair("local_save_failed", "请先暂停此团队，等待任务和清理结束后再重新配对")
+	}
 	err = a.saveLocked(p)
 	if err == nil {
 		a.clearResumeLocked() // Consent never transfers to a new pairing.

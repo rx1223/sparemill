@@ -58,6 +58,37 @@ func TestNativeRunnerPairsAndReservesWithoutDisclosingCredentials(t *testing.T) 
 	}
 }
 
+func TestNativeInviteCopyIsScopedToOneLiveInvitation(t *testing.T) {
+	c := adminTestPanel(t, t.TempDir())
+	batch, codes, err := c.reg.IssueInvitations([]string{"Test"}, "https://example.test", "", true)
+	requireOK(t, err)
+	i := codes[0]
+	_, data := c.DesktopSnapshot("en")
+	b, err := json.Marshal(data["invites"])
+	requireOK(t, err)
+	if !strings.Contains(string(b), `"can_copy":true`) || strings.Contains(string(b), i.Code) || strings.Contains(string(b), i.Address) {
+		t.Fatal("invite availability must not include the credential")
+	}
+	call := func(op, id string) (any, error) {
+		return c.DesktopAction(context.Background(), op, map[string]string{"id": id}, "en")
+	}
+	for _, id := range []string{"", batch, "missing"} {
+		if _, err := call("invite-copy", id); err == nil {
+			t.Fatal("accepted a non-invitation id")
+		}
+	}
+	result, err := call("invite-copy", i.ID)
+	requireOK(t, err)
+	if result.(map[string]string)["text"] != i.Text() {
+		t.Fatal("wrong invitation")
+	}
+	_, err = call("invite-revoke", i.ID)
+	requireOK(t, err)
+	if _, err := call("invite-copy", i.ID); err == nil {
+		t.Fatal("copied revoked invitation")
+	}
+}
+
 func TestNativeCoordinatorCredentialRemainsWriteOnly(t *testing.T) {
 	c := adminTestPanel(t, t.TempDir())
 	c.settings.GitHubToken = "credential-must-remain-private"

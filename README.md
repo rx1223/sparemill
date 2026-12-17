@@ -5,7 +5,7 @@
 **Run GitHub Actions on the spare capacity of your team’s work computers.** Employees choose how much CPU and memory to share and when to pause. A self-hosted **Coordinator** assigns jobs from trusted private repositories to paired devices. Each **Runner** creates a fresh Ubuntu 24.04 VM per job and deletes it along with its disk afterward.
 
 > [!NOTE]
-> **[SpareMill v0.23.0](https://github.com/rx1223/sparemill/releases/tag/v0.23.0)** adds optional [Smart Scheduling](#smart-scheduling). Coordinator uses the queue and available devices to place jobs and size new VMs. Explicit size labels and running VMs keep their settings.
+> **[SpareMill v0.24.0](https://github.com/rx1223/sparemill/releases/tag/v0.24.0)** simplifies both Mac apps. Repair one team’s pairing, see how many jobs a device is handling before revoking access, and choose when to install [updates](#mac-app-updates).
 
 ## Mac quick start
 
@@ -53,11 +53,11 @@ jobs:
 
 | I want to… | macOS | Linux |
 | --- | --- | --- |
-| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-runner-linux-x64.tar.gz) |
-| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.23.0/sparemill-coordinator-linux-x64.tar.gz) |
+| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-linux-x64.tar.gz) |
+| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.23.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
+> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.24.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
 
 On macOS 14 or later, run the Runner installer or unzip Coordinator and move the app to Applications. Open **SpareMill Runner** or **SpareMill Coordinator** from Applications. When macOS uses Simplified Chinese, Finder shows **余力共享端** and **余力管理端**, respectively. Reopen either app from the menu bar.
 
@@ -84,10 +84,11 @@ A timed pause keeps its original end time across logins. Pausing sharing indefin
 
 Open **Software Updates → Check for Updates** in either app. You can check before pairing, without signing in to GitHub or providing a token. Starting with v0.19.0, each app uses a [GitHub Pages feed](https://rx1223.github.io/sparemill/) with one static request per check. Downloads stay on [GitHub Releases](https://github.com/rx1223/sparemill/releases).
 
-- **Automatic checks** are optional and off by default. Each app stores its own preference. If macOS needs administrator approval, select **Check for Updates** to open the prompt.
+- **Mac apps from v0.24.0** — **Check for Updates** only checks for a new version. Choose **Install When Idle** to pause new work and restart after jobs and cleanup finish. This affects this Mac in Runner and all connected repositories in Coordinator. **Automatically update when idle** keeps your existing automatic update preference.
+- Automatic updates are optional and off by default. Each app stores its own preference. If macOS requests administrator approval, follow the prompt during installation.
 - **Update schedule.** Enabling checks runs one immediately. Later launches wait 15–120 seconds, then checks run about every 6–6½ hours. **Software Updates** shows the next check in local time. If the service limits requests, the app waits for the server’s deadline and adds a short random delay. Without a deadline it gradually increases the wait. Restarting preserves the wait. With automatic checks off, the app shows when you can check again and leaves the retry to you.
 - **v0.17.0 and earlier.** Once an update is ready, let active jobs finish. Quit from the menu bar and reopen the app from Applications once to complete the upgrade. Closing the window leaves the app running. On reopening, the app waits for the old background service to become idle before switching versions. If you were sharing before the upgrade, choose **Start Sharing** to resume.
-- **Smart updates from v0.18.0 onward.** After a manual or automatic check verifies an update, an idle app restarts automatically. A busy Runner stops accepting new jobs on this computer. Coordinator stops assigning new jobs across all its repositories. Each app waits for its active jobs and VM cleanup to finish before restarting.
+- **In v0.18.0–v0.23.0**, both manual and automatic checks can start the update. Runner pauses new jobs on this computer. Coordinator pauses new assignments across all repositories. Each app waits for active jobs and VM cleanup to finish before restarting.
 - **From v0.20.0**, an unsaved resource or repository draft also delays automatic restart, even if the window is closed. Save or revert your changes to resume the idle check.
 - **Starting with v0.21.0**, a reminder appears in the lower-right corner of the screen when a verified update is ready. Once the app is idle, a 20-second countdown starts. Choose **Update Now** to skip the countdown or **Later** to postpone the restart.
 - **To keep taking jobs**, choose **Later** in the reminder or **Postpone Restart** in **Software Updates**. To resume the update, choose **Software Updates → Restart When Idle**. This affects only the current update. If you quit manually, the staged update can install on exit. Reopen the app yourself.
@@ -149,13 +150,13 @@ Open **Team Connections** on Mac or **Team connections** in the browser. One Run
 
 | To… | On Mac |
 | --- | --- |
-| Join another team | Choose **Add Coordinator…**, paste the full invitation and confirm the host. This keeps your existing pairings. If sharing is on, the new team can send jobs immediately. For a timed pause, wait for it to end or choose **Cancel timer and stay paused** first. |
+| Join another team | Choose **Add Coordinator…**, paste the full invitation and confirm the host. This keeps your existing pairings. If sharing is on, the new team can send jobs immediately. Let any timed pause expire first. Switching to an indefinite pause also turns off **Share at Login**. |
 | Pause one team | Click **Pause** beside its address. **Resume** lets that team send new jobs again when sharing is on. **Overview → Pause sharing** pauses all teams. |
 | Change the primary team | Click **Make Primary**. Other enabled teams can still send jobs. The current job finishes with its original Coordinator. |
 | Leave a team | Choose **… → Disconnect…** and confirm. Runner stops taking new jobs from that team, finishes any current job and removes the local pairing after cleanup. Rejoining requires a fresh invitation. |
-| Repair the primary pairing | Pause sharing on this Mac, wait for the job to finish, then choose **Pair primary again…**. This replaces the primary pairing. |
+| Repair a pairing | From v0.24.0, pause just that team, wait for cleanup, then choose **Pair again…** with a fresh invitation. Choose **Resume** when ready. Other teams can keep working. In v0.23.0, make the team primary, pause sharing on this Mac, wait for cleanup and choose **Pair primary again…**. |
 
-**Remove remote access separately.** The administrator can open **Devices & Invitations → … → Revoke device access… → Revoke** on the original Coordinator. Revoking this device affects all repositories on that Coordinator.
+**Remove remote access separately.** Revocation can interrupt running jobs across all repositories on that Coordinator. For a planned removal, pause sharing in Runner and wait for cleanup first. Then use **Devices & Invitations → … → Revoke device access…** on the original Coordinator and confirm. Rejoining requires a fresh invitation.
 
 <details>
 <summary>English and Simplified Chinese controls in the Mac apps</summary>
@@ -163,7 +164,7 @@ Open **Team Connections** on Mac or **Team connections** in the browser. One Run
 | App | English | 简体中文 |
 | --- | --- | --- |
 | Runner | Team Connections / Add Coordinator… | 团队连接 / 添加管理端… |
-| Runner | Make Primary / Pair primary again… | 设为主连接 / 重新配对主连接… |
+| Runner | Make Primary / Pair again… | 设为主连接 / 重新配对… |
 | Both | Pause / Resume / Disconnect… | 暂停 / 恢复 / 断开连接… |
 | Runner | Pair and start sharing / Pair only | 配对并开始共享 / 仅配对 |
 | Runner | Start sharing / Pause sharing | 开始共享 / 暂停共享 |
@@ -171,11 +172,11 @@ Open **Team Connections** on Mac or **Team connections** in the browser. One Run
 | Coordinator | Connect Existing GitHub App… / Check Installations | 连接已有 GitHub App… / 检查安装实例 |
 | Coordinator | Replace Private Key… / Move to Keychain… | 更换私钥… / 移至钥匙串… |
 | Coordinator | Repositories / Add Repositories… / Switch | 仓库 / 添加仓库… / 切换 |
-| Coordinator | Runner Pools / Create Pool… | Runner 池 / 创建设备池… |
+| Coordinator | Runner Pools / Create Pool… | Runner 池 / 创建 Runner 池… |
 | Coordinator | Continue installation / Verify and Save | 继续安装 / 验证并保存 |
 | Coordinator | Devices & Invitations / Invite Devices… | 设备与邀请 / 邀请设备… |
 | Coordinator | Check Workflow… / Run Test | 检查工作流… / 运行验收 |
-| Both | Software Updates / Check for Updates | 软件更新 / 检查更新 |
+| Both | Software Updates / Check for Updates / Install When Idle | 软件更新 / 检查更新 / 空闲时安装 |
 
 ![Runner’s Team Connections panel with a masked invitation, a Coordinator host preview and two pairing options](docs/images/runner-invitation.png)
 
@@ -205,7 +206,7 @@ If you received an address and a code separately, enter the address under **Conn
 3. **Invite your team.** On Mac, choose **Devices & Invitations → Invite Devices…**. In the browser panel, open **Invite employee devices**. Enter the HTTPS address of the device API on your company network or VPN. If your team uses Tailscale, you can detect an existing Serve address or set up Serve here. Enter a count (1–50) or one recipient per line. Send each person their own invitation privately. Each invitation works once and expires after ten minutes. Pending invitations keep their original expiry after a restart. You can reissue or revoke them individually and revoke paired devices independently.
 4. **Allow devices to accept work.** [Assign a Runner Pool](#assign-runner-pools). Newly connected repositories default to **No devices**. Existing repositories retain access to **All devices** on upgrade.
 
-**Check readiness on Mac.** Select the repository, then open **Overview → Ready for job defaults**. This counts devices in the assigned pool that can accept the default job size. One device may run several VMs. If the count is zero, check the reason under the count and open **Devices & Invitations**. Use **Jobs** to search by workflow, device, job ID or outcome. Save repository changes with **Verify and Save** before switching.
+**Check readiness on Mac.** Select the repository, then open **Overview → Ready for job defaults**. With Smart Scheduling on, **Ready at minimum size** counts devices in the assigned pool that can accept the smallest allowed job. One device may run several VMs. If the count is zero, check the reason under the count and open **Devices & Invitations**. Use **Jobs** to search by workflow, device, job ID or outcome. Save repository changes with **Verify and Save** before switching.
 
 <details>
 <summary>Set up a network route or test both apps on one computer</summary>
@@ -411,7 +412,7 @@ By default the VM size comes from the repository settings unless the label inclu
 
 ### Smart Scheduling
 
-In Coordinator v0.23.0, open **Repositories → Job defaults → Smart Scheduling**, then **Verify and Save**. This is optional for each repository. Keep using `runs-on: sparemill` or your existing [Smart Fallback](#smart-fallback) route. Scheduling alone does not enable GitHub Hosted.
+In Coordinator v0.23.0 or later, open **Repositories → Job defaults → Smart Scheduling**, then **Verify and Save**. This is optional for each repository. Keep using `runs-on: sparemill` or your existing [Smart Fallback](#smart-fallback) route. Scheduling alone does not enable GitHub Hosted.
 
 Before connecting your first repository, you can turn on **Repositories → First repository → Smart Scheduling** or run `"$coord" configure --smart-scheduling=true`. That preference applies only to the first repository you connect, even if you select several at once.
 
@@ -571,7 +572,7 @@ go build -o dist/sparemill-runner ./cmd/runner
 
 On macOS, run [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) to check invitation handling, settings conflicts, repository switching and restart decisions. The checks use sample data and leave installed apps alone.
 
-Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.23.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.23.0).
+Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.24.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.24.0).
 
 Both binaries support `--version`, `--no-browser` and `--data-dir`. Use `--no-browser` to start the service without opening a panel. For a headless Coordinator, forward its local management port 8786 over SSH and open the local session URL printed by the app in the administrator's browser. Keep that URL private. State is stored in `~/Library/Application Support/Local CI/` on macOS and `$XDG_CONFIG_HOME/Local CI/` on Linux (default `~/.config/Local CI/`). Only the current account can read and write configuration files. Each device stores its own credential and the administrator's GitHub token stays on Coordinator. Use company-managed accounts and encrypted disks for a production pilot.
 

@@ -39,6 +39,7 @@ type updatePreferences struct {
 
 type updateView struct {
 	Role, Version, Message, LastCheck, NextCheck, Target string
+	Candidate                                            string // checked by the native app, not yet authorized for installation
 	Postponed, RateLimited                               bool
 	Available, Automatic, Busy, Staged                   bool
 }
@@ -71,6 +72,7 @@ type desktopUpdates struct {
 	expire      *time.Timer
 	committed   bool
 	next        *time.Timer
+	nextAt      time.Time
 	backoff     updateBackoff
 }
 
@@ -165,26 +167,55 @@ func (u *desktopUpdates) start(manual bool) {
 }
 
 func (u *desktopUpdates) startLocked(manual bool) {
-	if u.ctx.Err() != nil || !u.view.Available || u.view.Busy || u.view.Staged || (!manual && !u.view.Automatic) {
+	mode := stageInBackground
+	if manual {
+		mode = stageWithAuthorization
+	}
+	u.beginLocked(mode, "")
+}
+
+// The native Check button only probes. An explicit install revalidates the
+// selected version against the signed feed before Sparkle can stage it.
+func (u *desktopUpdates) nativeCheck(install bool, version string) error {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !install {
+		u.beginLocked(probeUpdate, "")
+		return nil
+	}
+	if version == "" || version != u.view.Candidate || !newerRelease(version, Version) {
+		return errors.New("可用版本已变更，请重新检查更新。")
+	}
+	u.beginLocked(stageWithAuthorization, version)
+	return nil
+}
+
+func (u *desktopUpdates) beginLocked(mode updateAction, expected string) {
+	if u.ctx.Err() != nil || !u.view.Available || u.view.Busy || u.view.Staged || (mode == stageInBackground && !u.view.Automatic) {
 		return
 	}
 	if u.backoff.RetryAt > time.Now().Unix() {
 		u.scheduleLocked(0)
 		return
 	}
+	var resumeAt time.Time
+	if mode == probeUpdate && !u.view.RateLimited {
+		resumeAt = u.nextAt
+	}
 	u.stopScheduleLocked()
 	ctx, cancel := context.WithTimeout(u.ctx, 10*time.Minute)
 	u.view.Busy, u.view.Message = true, "正在检查 GitHub 上的 SpareMill 更新…"
-	u.view.Target = ""
+	u.view.Target, u.view.Candidate = "", ""
 	u.cancelCheck = cancel
 	u.wg.Add(1)
 	go func() {
 		defer u.wg.Done()
 		defer cancel()
-		message, staged, limited := u.check(ctx, manual)
+		message, staged, limited := u.check(ctx, mode, expected)
 		u.mu.Lock()
 		defer u.mu.Unlock()
 		if ctx.Err() != nil && !staged {
+			u.view.Candidate = ""
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				message = "检查超时，请确认网络连接后重试。"
 			} else {
@@ -194,7 +225,7 @@ func (u *desktopUpdates) startLocked(manual bool) {
 		u.view.Busy, u.view.Staged, u.view.Message = false, staged, message
 		u.view.LastCheck = time.Now().Format("2006-01-02 15:04")
 		u.cancelCheck = nil
-		u.finishScheduleLocked(limited, ctx.Err() != nil)
+		u.finishScheduleLocked(limited, ctx.Err() != nil, resumeAt)
 		if staged {
 			// Stop accepting jobs at the staging acknowledgement, rather
 			// than waiting for the next six-second menu poll.
@@ -207,7 +238,7 @@ func (u *desktopUpdates) startLocked(manual bool) {
 	}()
 }
 
-func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool, *updatefeed.RateLimitError) {
+func (u *desktopUpdates) check(ctx context.Context, mode updateAction, expected string) (string, bool, *updatefeed.RateLimitError) {
 	feed, err := u.openFeed(ctx, u.view.Role)
 	if err != nil {
 		var limited *updatefeed.RateLimitError
@@ -215,13 +246,21 @@ func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool, 
 		return err.Error(), false, limited
 	}
 	defer feed.Close()
+	if expected != "" && feed.Version != expected {
+		return "可用版本已变更，请重新检查更新。", false, nil
+	}
 	code := u.execute(ctx, feed.URL, probeUpdate)
 	if code == 0 && ctx.Err() == nil {
-		action := stageInBackground
-		if manual {
-			action = stageWithAuthorization
+		if mode == probeUpdate {
+			if !newerRelease(feed.Version, Version) {
+				return fmt.Sprintf("已检查 GitHub 发布的 v%s，当前没有更新的兼容版本。", feed.Version), false, nil
+			}
+			u.mu.Lock()
+			u.view.Candidate = feed.Version
+			u.mu.Unlock()
+			return fmt.Sprintf("有可用更新 v%s。", feed.Version), false, nil
 		}
-		code = u.execute(ctx, feed.URL, action)
+		code = u.execute(ctx, feed.URL, mode)
 		if code == 0 {
 			u.mu.Lock()
 			u.view.Target = feed.Version
@@ -236,6 +275,9 @@ func (u *desktopUpdates) check(ctx context.Context, manual bool) (string, bool, 
 	if (code == 2 || code == 3 || code == 6 || code == 8) && ctx.Err() == nil {
 		u.mu.Lock()
 		u.view.Target = feed.Version
+		if (code == 3 || code == 6) && newerRelease(feed.Version, Version) {
+			u.view.Candidate = feed.Version
+		}
 		u.mu.Unlock()
 	}
 	switch code {
@@ -281,12 +323,15 @@ func (u *desktopUpdates) setAutomatic(enabled bool) error {
 
 func (u *desktopUpdates) nativeView(lang string) map[string]any {
 	v := u.snapshot()
+	if v.Candidate != "" && v.Target == v.Candidate && !v.Staged && !v.Busy && !v.RateLimited {
+		v.Message = fmt.Sprintf("安装 v%s 需要 macOS 授权。点「空闲时安装」并按系统提示确认。", v.Candidate)
+	}
 	if lang == "en" {
 		v.Message = EnglishMessage(v.Message)
 	}
 	return map[string]any{
 		"available": v.Available, "automatic": v.Automatic, "busy": v.Busy,
-		"staged": v.Staged, "postponed": v.Postponed, "target": v.Target,
+		"staged": v.Staged, "postponed": v.Postponed, "target": v.Target, "candidate": v.Candidate,
 		"message": v.Message, "last_check": v.LastCheck, "next_check": v.NextCheck,
 		"rate_limited": v.RateLimited, "version": v.Version, "role": v.Role,
 	}

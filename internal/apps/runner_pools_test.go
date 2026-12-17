@@ -78,6 +78,13 @@ func TestRunnerPoolEnforcesClaimsAndDrainsExistingLease(t *testing.T) {
 	if leaseA == nil || leaseA.JITConfig != "jit-first" || leaseB == nil || leaseB.JITConfig != "jit-second" {
 		t.Fatal("repository assignment crossed a pool boundary")
 	}
+	counts := first.deviceAssignments(first.engine)
+	if counts[idA] != 1 || counts[idB] != 1 || counts[idC] != 0 {
+		t.Fatal("revocation preview did not count leases on separate repositories by device ID", counts)
+	}
+	if menu := h.MenuState(); menu.ActiveWork != 2 || !strings.Contains(menu.Detail, "当前仓库 1 项 · 所有仓库 2 项") {
+		t.Fatal("menu did not distinguish selected and total assignments", menu)
+	}
 	requireOK(t, h.poolAction("pool-save", map[string]string{"id": poolA, "name": "Team A", "devices": ""}))
 	assignTestPool(t, h, "org/second", noDevices)
 	for client, lease := range map[*deviceapi.Client]*protocol.Lease{a: leaseA, b: leaseB} {
@@ -87,6 +94,9 @@ func TestRunnerPoolEnforcesClaimsAndDrainsExistingLease(t *testing.T) {
 		if next, err := client.Claim(ctx, 2, 3072, "arm64"); next != nil || err != nil {
 			t.Fatal("withdrawn member received new work", err)
 		}
+	}
+	if counts := first.deviceAssignments(first.engine); len(counts) != 0 {
+		t.Fatal("finished jobs appear in revocation preview", counts)
 	}
 	server.Close()
 	h.close()

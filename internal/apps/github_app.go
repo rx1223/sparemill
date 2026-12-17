@@ -193,6 +193,13 @@ func (c *control) startRegistration(ctx context.Context, target pendingRegistrat
 		c.mu.Unlock()
 		return "", errUpdatePending
 	}
+	// Only a new App for this already-bound PAT repository inherits its
+	// saved fallback policy. A resumed installation keeps its original grants.
+	if target.AccountType == "" {
+		switching := !c.standalone && c.settings.Repository != "" && c.settings.AuthMode == "pat"
+		options.SmartFallback = switching && c.settings.SmartFallback
+		options.VariablesWrite = switching && c.settings.HostedFallback
+	}
 	s := &appSetup{pendingRegistration: target, stage: "creating", start: store.Secret(32), state: store.Secret(32), until: time.Now().Add(30 * time.Minute)}
 	c.setup, c.setupErr = s, ""
 	c.mu.Unlock()
@@ -206,7 +213,7 @@ func (c *control) startRegistration(ctx context.Context, target pendingRegistrat
 	if target.AccountType != "" {
 		endpoint, manifest, err = githubapp.RegistrationForOwner(ctx, target.Organization, s.state, panelBase+"/github-app/return", hex.EncodeToString(suffix[:]), options)
 	} else {
-		endpoint, manifest, err = githubapp.Registration(ctx, repo, s.state, panelBase+"/github-app/return", hex.EncodeToString(suffix[:]), options.WorkflowRead)
+		endpoint, manifest, err = githubapp.Registration(ctx, repo, s.state, panelBase+"/github-app/return", hex.EncodeToString(suffix[:]), options)
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

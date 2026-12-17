@@ -70,3 +70,23 @@ func TestMenuShowsAndCancelsScheduledResume(t *testing.T) {
 		t.Fatal("manual pause did not cancel timed resume")
 	}
 }
+
+func TestRunnerMenuHidesTimerWhenLastTeamPaused(t *testing.T) {
+	a := &runnerApp{ctx: context.Background(), dir: t.TempDir(), phase: "share", drain: make(chan struct{}),
+		prefs: runnerPrefs{Token: "test", CoordinatorURL: "https://example.invalid"}}
+	p := &runnerPanel{app: a}
+	loginAction(t, p, "connection", map[string]string{"id": legacyTeamID, "action": "pause"})
+	if m := p.MenuState(); m.CanSetTimer || !m.CanPause || m.CanStart {
+		t.Fatal("all teams paused must leave only manual pause available", m)
+	}
+	s, _ := p.DesktopSnapshot("en")
+	body, err := json.Marshal(s)
+	requireOK(t, err)
+	if !bytes.Contains(body, []byte(`"can_set_timer":false`)) || !bytes.Contains(body, []byte(`"can_pause":true`)) {
+		t.Fatal("desktop timer visibility differs from menu")
+	}
+	loginAction(t, p, "connection", map[string]string{"id": legacyTeamID, "action": "resume"})
+	if !p.MenuState().CanSetTimer {
+		t.Fatal("timer did not return after resuming a team")
+	}
+}

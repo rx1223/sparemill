@@ -517,12 +517,26 @@ func (c *Coordinator) Finish(_ context.Context, deviceID, leaseID string) error 
 }
 
 func (c *Coordinator) Active() int {
+	return c.countActive(nil)
+}
+
+// AddActiveByDevice adds this repository's active leases to a desktop snapshot.
+// One device may run several jobs across repositories, including paused ones.
+func (c *Coordinator) AddActiveByDevice(counts map[string]int) {
+	c.countActive(counts)
+}
+
+func (c *Coordinator) countActive(counts map[string]int) int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	n := 0
+	now := c.clock()
 	for _, r := range c.state.Reservations {
-		if !r.Finished && c.clock().Before(r.Expires) {
+		if !r.Finished && now.Before(r.Expires) {
 			n++
+			if counts != nil {
+				counts[r.Device]++
+			}
 		}
 	}
 	return n
