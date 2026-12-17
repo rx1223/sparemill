@@ -128,7 +128,8 @@ func mergeJob(e historyEntry, j githubWorkflowJob, now time.Time) historyEntry {
 	if j.Conclusion == "" {
 		j.Conclusion = prev.Conclusion
 	}
-	j.Labels = nil // eligibility is checked on input; no workflow payload or logs are persisted
+	j.Labels = nil         // eligibility is checked on input; no workflow payload or logs are persisted
+	j.RunnerGroupName = "" // the comparison sampler consumes this before local history
 	e.Job = j
 	return e
 }
@@ -258,6 +259,14 @@ func (h *jobHistory) markChecked(id int64, now time.Time) {
 // Historical receipts remain visible after pool changes. Retry capacity
 // must come from the current repository's eligible devices only.
 func (c *Coordinator) MaintainJobs(ctx context.Context, reg *deviceapi.Registry, eligible deviceSnapshots) {
+	// Slow historical reads must never hold up runner-loss retries. Join this
+	// repository's sampler before switching, pausing or deleting its settings.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		c.maintainComparisons(ctx)
+	}()
+	defer func() { <-done }()
 	if !c.settings.AutoRetryRunnerLoss {
 		c.history.disableUnsubmitted()
 	}
@@ -400,6 +409,7 @@ func (c *Coordinator) discoverJobs(ctx context.Context, receipts []deviceapi.Lea
 		if err != nil && !errors.Is(err, apiStatus(404)) {
 			return err
 		}
+		c.comparisons.offer(run, result.Jobs)
 		var observed []githubWorkflowJob
 		for _, job := range result.Jobs {
 			if job.RunID != run.ID || job.RunnerID <= 0 || unresolved[leaseNameID(job.RunnerName)] != job.RunnerID {

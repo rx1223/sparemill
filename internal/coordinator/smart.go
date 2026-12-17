@@ -40,6 +40,10 @@ func (s *smartRoute) key() string {
 	return smartKey(s.job)
 }
 
+func (s *smartRoute) short() bool {
+	return s.Deadline.Sub(s.job.StartedAt) == 15*time.Second
+}
+
 func smartKey(job githubWorkflowJob) string {
 	return fmt.Sprintf("sparemill/route/%d/%d/%d", job.RunID, job.Attempt, job.ID)
 }
@@ -53,6 +57,7 @@ type smartLease struct {
 	Label, SHA string
 	Deadline   time.Time
 	Announced  bool
+	Short      bool `json:",omitempty"` // original 15s grant, never a long route nearing expiry
 }
 
 type smartGrant struct {
@@ -204,23 +209,23 @@ func (c *Coordinator) CheckSmartFallback(ctx context.Context) error {
 }
 
 func (c *Coordinator) maintainSmart(ctx context.Context, reg *deviceapi.Registry) {
-	// Keep ordinary checks at 5s. The intermediate tick is local-only unless
-	// a freshly handed-off VM has started its listener in the last few seconds.
-	ticker := time.NewTicker(2500 * time.Millisecond)
+	// Once per five ticks check all pending grants, once check recent starts,
+	// and otherwise check only new handoffs for short routes. Intermediate
+	// ticks are local-only without matching authenticated progress.
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	var offset int
-	extra := false
+	var offset, tick int
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			extra = !extra
+			tick = (tick + 1) % 5
 			window, stop := context.WithTimeout(ctx, 10*time.Second)
-			if !extra {
+			if tick == 0 {
 				offset = c.pollSmart(window, offset)
 			} else if reg != nil {
-				c.pollRecentStarts(window, reg.Evidence)
+				c.pollRecentStarts(window, reg.Evidence, tick != 2)
 			}
 			stop()
 		}
@@ -229,8 +234,8 @@ func (c *Coordinator) maintainSmart(ctx context.Context, reg *deviceapi.Registry
 
 // Stage evidence only changes when we ask GitHub, never whether we
 // advertise readiness. Use the same online, idle, label and live-job checks.
-// With 5s between extra ticks, each handoff qualifies at most twice.
-func (c *Coordinator) pollRecentStarts(ctx context.Context, evidence func(string) (deviceapi.LeaseEvidence, bool)) {
+// A short handoff is eligible for additional probes only during seconds 1–3.
+func (c *Coordinator) pollRecentStarts(ctx context.Context, evidence func(string) (deviceapi.LeaseEvidence, bool), shortOnly bool) {
 	if !c.settings.SmartFallback {
 		return
 	}
@@ -238,7 +243,7 @@ func (c *Coordinator) pollRecentStarts(ctx context.Context, evidence func(string
 	c.mu.Lock()
 	pending := make(map[string]reservation)
 	for id, r := range c.state.Reservations {
-		if r.smartPending(now) && !c.state.SmartGrants[r.Pool].Closed {
+		if r.smartPending(now) && (!shortOnly || r.Smart.Short) && !c.state.SmartGrants[r.Pool].Closed {
 			pending[id] = r
 		}
 	}
@@ -252,8 +257,8 @@ func (c *Coordinator) pollRecentStarts(ctx context.Context, evidence func(string
 		if !ok || e.LeaseID != id || e.DeviceID != r.Device || e.RunnerID != r.RunnerID || !e.VMDeletedAt.IsZero() || !e.RunnerInterruptedAt.IsZero() || e.RunnerStartingAt.IsZero() {
 			continue
 		}
-		prep, age := e.RunnerStartingAt.Sub(e.ClaimedAt), now.Sub(e.RunnerStartingAt)
-		if prep < 0 || prep > 10*time.Second || age < time.Second || age >= 8*time.Second {
+		prep, age := e.RunnerStartingAt.Sub(e.ClaimedAt), c.clock().Sub(e.RunnerStartingAt)
+		if prep < 0 || prep > 10*time.Second || age < time.Second || age >= 8*time.Second || shortOnly && age >= 4*time.Second {
 			continue
 		}
 		checked++
@@ -295,14 +300,14 @@ func (r reservation) smartPending(now time.Time) bool {
 func (c *Coordinator) probeSmart(ctx context.Context, id string) {
 	c.mu.Lock()
 	r := c.state.Reservations[id]
-	grant := c.state.SmartGrants[r.Pool]
+	grant, ok := c.state.SmartGrants[r.Pool]
 	c.mu.Unlock()
-	if !r.smartPending(c.clock()) || grant.Closed {
+	if !r.smartPending(c.clock()) || !ok || grant.Closed || ctx.Err() != nil {
 		return
 	}
 	ctx, stop := context.WithTimeout(ctx, r.Smart.Deadline.Sub(c.clock()))
 	defer stop()
-	if !grant.Preparing {
+	if !r.Smart.Short && !grant.Preparing {
 		c.signalSmart(ctx, id, true)
 	}
 	var runner struct {
@@ -312,7 +317,13 @@ func (c *Coordinator) probeSmart(ctx context.Context, id string) {
 		Labels []struct{ Name string }
 	}
 	if c.api.request(ctx, "GET", fmt.Sprintf("/actions/runners/%d", r.RunnerID), nil, &runner) != nil ||
-		runner.ID != r.RunnerID || runner.Status != "online" || runner.Busy == nil || *runner.Busy {
+		runner.ID != r.RunnerID || runner.Busy == nil || *runner.Busy || !r.smartPending(c.clock()) {
+		return
+	}
+	// A ready short grant can go straight to the real signal. Only send
+	// the advisory after confirming that this runner still needs to start.
+	preparing := r.Smart.Short && !grant.Preparing && runner.Status == "offline"
+	if runner.Status != "online" && !preparing {
 		return
 	}
 	for _, l := range runner.Labels {
@@ -324,7 +335,7 @@ func (c *Coordinator) probeSmart(ctx context.Context, id string) {
 				return
 			}
 			if job.Status == "in_progress" && job.Conclusion == "" {
-				c.signalSmart(ctx, id, false)
+				c.signalSmart(ctx, id, preparing)
 			} else if job.Status == "completed" {
 				c.mu.Lock()
 				_ = c.updateLedger(func(next *ledger) {

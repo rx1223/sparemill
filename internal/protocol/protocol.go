@@ -21,6 +21,9 @@ const (
 )
 
 type Offer struct {
+	// Claim-only scheduling hint. Sent in a header so old Coordinators with
+	// strict JSON decoders still accept the same request, without a retry.
+	WarmReady  bool   `json:"-"`
 	MaxRunners int    `json:"max_runners,omitempty"`
 	Docker     bool   `json:"docker,omitempty"`
 	CPUs       int    `json:"cpus"`

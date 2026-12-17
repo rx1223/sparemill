@@ -5,7 +5,7 @@
 **用办公电脑的空闲资源运行 GitHub Actions。** 员工自己决定共享多少 CPU 和内存，也可以随时暂停接单。团队自托管的 **Coordinator** 将可信私库的任务分配给已配对设备。每台电脑上的 **Runner** 为每个任务新建 Ubuntu 24.04 虚拟机，结束后回收虚拟机和磁盘。
 
 > [!NOTE]
-> **[余力 v0.24.0](https://github.com/rx1223/sparemill/releases/tag/v0.24.0)** 简化了两个 Mac 应用的设置。现在可单独修复团队配对，在撤销设备前查看受影响的任务，并自行决定何时安装[软件更新](#mac-软件自动更新)。
+> **[余力 v0.25.0](https://github.com/rx1223/sparemill/releases/tag/v0.25.0)** 新增本地与 GitHub Hosted 的成本和速度对比、设备健康提示，以及适合预热池的短窗口路由。
 
 ## Mac 快速上手
 
@@ -53,11 +53,11 @@ jobs:
 
 | 我想做什么 | macOS | Linux |
 | --- | --- | --- |
-| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-linux-x64.tar.gz) |
-| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-linux-x64.tar.gz) |
+| 拿到团队邀请后，[共享我的电脑](#员工怎样共享) | [余力共享端一体包 · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-runner-linux-x64.tar.gz) |
+| 在常开机上[连接仓库并邀请设备](#管理员只需设置一次) | [余力管理端 · .zip](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.24.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
+> Mac 应用和安装包尚未使用 Apple Developer ID 签名，也未通过 Apple 公证。macOS 可能拦截下载的文件。请遵守公司的安装规定，并核对 [SHA-256 校验清单](https://github.com/rx1223/sparemill/releases/download/v0.25.0/SHA256SUMS.txt)。余力使用 Ed25519 单独签署 Mac 更新清单和压缩包。
 
 在 macOS 14 或更高版本上，运行共享端安装包，或解压管理端并将应用拖到「应用程序」。从「应用程序」打开 **SpareMill Runner（余力共享端）** 或 **SpareMill Coordinator（余力管理端）**。访达中的名称跟随系统语言。关闭窗口后，可从菜单栏重新打开。
 
@@ -300,7 +300,7 @@ jobs:
     permissions:
       actions: read
       statuses: read
-    uses: rx1223/sparemill/.github/workflows/route.yml@5e0889f64e1aeab15ca0c387706ca11bb6e3c8dc
+    uses: rx1223/sparemill/.github/workflows/route.yml@a071bd27a8da936687f973283ee004f6830c25c0
   test:
     needs: route
     runs-on: ${{ needs.route.result == 'success' && needs.route.outputs.attempt == github.run_attempt && needs.route.outputs.runner || 'ubuntu-latest' }}
@@ -313,9 +313,10 @@ jobs:
 runs-on: ${{ needs.route.result == 'success' && needs.route.outputs.attempt == github.run_attempt && fromJSON(needs.route.outputs.runners || '[]')[strategy.job-index] || 'ubuntu-latest' }}
 ```
 
-- 一个路由只供一个任务或一组并行分片使用。多个路由要分别设置不同的 `key`（1–16 位小写字母或数字）。`slots` 填分片数（1–16），`wait-seconds` 可调整为 15–300 秒。
+- 一个路由只供一个任务或一组并行分片使用。多个路由要分别设置不同的 `key`（1–16 位小写字母或数字）。`slots` 填分片数（1–16），`wait-seconds` 可调整为 10–300 秒。
+- **短窗口（10–14 秒）**。有预热池时，8 个分片可用 `with: { slots: 8, wait-seconds: 11 }`。从路由任务开始计时，11 秒内最多用 1.8 秒收集其他就绪设备。GitHub 排队和收尾另需时间。冷启动可能导致全部分片走托管。为兼容旧版 Coordinator，任务名仍显示最短 15 秒的预留期限。
 - **已经在用智能兜底？** 同时替换上例中的 `uses` 和 `runs-on`。希望完整重跑时也优先使用本地设备，请移除根据 `github.run_attempt` 强制托管的 `hosted-only` 条件。保留其他主动选择托管的策略。升级应用不会改动已有工作流。
-- 第一台本地 Runner 就绪后，路由最多再等 10 秒，总等待时间仍受 `wait-seconds` 限制。单个任务可立即分配，多个分片在本地名额够用时也会提前分配。每台就绪的 Runner 接一个分片，其余分片交给 GitHub 托管。确认首台 Runner 前，读取 GitHub 时遇到临时故障，路由最多重试两次。
+- 等待窗口为 15 秒或更长时，第一台本地 Runner 就绪后，路由最多再等 10 秒，总等待时间仍受 `wait-seconds` 限制。单个任务可立即分配，多个分片在本地名额够用时也会提前分配。每台就绪的 Runner 接一个分片，其余分片交给 GitHub 托管。确认首台 Runner 前，读取 GitHub 时遇到临时故障，路由最多重试两次。
 - **完整重跑（Re-run all jobs）** 会重新申请设备和一次性标签。管理端会核实原发起人和重跑发起人均有仓库写权限。v0.20.0 及更早版本的管理端仍能接首轮任务，完整重跑时无法响应新的请求，等待超时后由 GitHub 托管。如果单独重跑分片时路由没有重跑，该分片直接使用 `ubuntu-latest`。
 - **在测试进入 GitHub 队列之前**决定去向。迟到的虚拟机不会再启动一份测试。交接后设备掉线不在此兜底范围内。空闲 Runner 会过期，路由后应避免人工审批、并发排队或 `max-parallel` 限制。
 - 恢复纯本地运行时，移除 `route` 和对应依赖，改回 `runs-on: sparemill`。仅关闭管理端开关会让仍在使用路由的工作流走 GitHub。
@@ -352,6 +353,17 @@ runs-on: ${{ vars.SPAREMILL_HOSTED == 'arm64' && 'ubuntu-24.04-arm' || vars.SPAR
 - **任务记录**按近 30 天内可核实的本地执行时长，逐个任务向上取整到分钟，再按 [GitHub 托管 Linux 标价](https://docs.github.com/en/billing/reference/actions-runner-pricing)估算等值，最多保留 1024 个任务。实际节省还受免费额度、运行速度差异、本机成本和云端用量影响。同工作流、任务名和架构有至少三次成功记录后，面板按历史中位数估算剩余时间，分别列出等待、准备 VM、执行用时中位数最长的任务。等待时间可能包含 VM 准备时间。重跑后通过的次数仅供排查。
 
 CLI 提供 `cache --json` 与 `jobs --json`。在原有仓库和资源参数上，给 `configure` 添加 `--hosted-fallback=true` 或 `--docker=true`，给 `reserve` 添加 `--max-runners 2`。两个仓库开关各自独立，默认关闭。
+
+### 对比本地与 GitHub Hosted（v0.25.0）
+
+在 Coordinator 选中仓库，打开「仪表盘 → 成本与性能」。浏览器面板的「任务记录」和 CLI 的 `jobs --json` 中的 `dashboard` 也提供对比数据。
+
+- **资源与任务。** 查看今日完成数、在线设备、已分配给 VM 的资源和当前可接单的余量。所有在线设备都上报上限时才显示总上限。本地占比统计同一工作流、同一组任务的全部已完成分片，单列 route，重跑时沿用的结果只算一次。
+- **费用。** 可选「近 30 天」或「仅含 route 的运行」。用相同工作流名、任务名和分片号的标准 Ubuntu 托管成功记录，按每个任务向上取整到分钟后的费用中位数，估算本地成功任务替代的托管费用。再扣除一次实际观测到的 route 费用。含兜底和重跑的托管用量另列。免费额度、折扣、电费和硬件成本都会影响实际节省。
+- **速度。** 查看各阶段的中位数、P95、样本量，以及按本地任务分布加权的比较。任务用时不含前面的 route，创建到开始可能与准备 VM 重叠。准备和删除耗时需要本地回执，缺数据时留空。
+- **健康。** 可查看设备离线、磁盘空间不足、权限失效和删除回执缺失等提示。网络恢复后 Runner 自动复查。仅在空闲且持有主机锁、可核实归属时自动重试清理，最多三次。正在执行或状态不明的 VM 不动。授权被撤销后需要手动重连。
+
+托管历史沿用已有的 Actions 读取权限，只为有已核实本地执行的工作流分批补齐。每个仓库最多保留 1,024 条已核实的本地任务和 4,096 条托管样本，最多扫描 1,000 次已结束的运行，每次最多 1,000 个任务。历史不完整时估算可能变化。托管样本不参与本地重试决策。
 
 ### Runner 中途掉线后自动重试
 
@@ -551,7 +563,7 @@ go build -o dist/sparemill-runner ./cmd/runner
 
 在 Mac 上运行 [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) 可验证邀请解析、设置冲突、仓库切换和重启判断。测试使用样例数据，不会替换已安装的应用。
 
-运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.24.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.24.0)。
+运行 `./dist/sparemill-coordinator` 并[连接仓库](#管理员只需设置一次)。可按「运行第一个任务」验证自己的设备。下载包和更新内容见 [v0.25.0 发布说明](https://github.com/rx1223/sparemill/releases/tag/v0.25.0)。
 
 两个程序都支持 `--version`、`--no-browser` 和 `--data-dir`。使用 `--no-browser` 可只启动服务，不打开面板。无桌面的 Coordinator 可以通过 SSH 转发本地管理端口 8786，再在管理员浏览器里打开程序输出的本机会话入口。请妥善保管该地址。用户状态默认位于 macOS 的 `~/Library/Application Support/Local CI/` 或 Linux 的 `$XDG_CONFIG_HOME/Local CI/`（默认 `~/.config/Local CI/`）。配置使用仅当前账户可读写的文件，设备端只保存自己的凭据。管理员的 GitHub token 保存在 Coordinator 端。生产试点应使用公司管理的账户和加密磁盘。
 

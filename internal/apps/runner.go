@@ -78,6 +78,8 @@ type runnerApp struct {
 	drain            chan struct{}
 	resourcesChanged chan struct{}
 	recoveryFailed   bool
+	cleanupRetryAt   time.Time
+	cleanupAttempts  int
 	closed           bool
 	wg               sync.WaitGroup
 	stateChanged     chan struct{}
@@ -86,13 +88,14 @@ type runnerApp struct {
 
 // One worker owns VM recovery and the host's shared resource budget.
 type runnerHost struct {
-	recover func(context.Context, string, worker.Client) error
-	run     func(context.Context, worker.Config, worker.Client, func(worker.Status)) error
+	recover      func(context.Context, string, worker.Client) error
+	retryCleanup func(context.Context, string, worker.Client) error
+	run          func(context.Context, worker.Config, worker.Client, func(worker.Status)) error
 }
 
 // Ordinary launches start paused unless the employee's saved timed pause expires.
 func Runner(ctx context.Context, dir string) (http.Handler, func(), error) {
-	return newRunner(ctx, dir, runnerHost{recover: worker.Recover, run: worker.Run})
+	return newRunner(ctx, dir, runnerHost{recover: worker.Recover, retryCleanup: worker.RetryCleanup, run: worker.Run})
 }
 
 func newRunner(ctx context.Context, dir string, host runnerHost) (http.Handler, func(), error) {
@@ -649,10 +652,12 @@ func (a *runnerApp) startSharing(ctx context.Context) error {
 			a.changed()
 			a.mu.Unlock()
 		})
+		canRetry := a.repairable(err)
 		a.mu.Lock()
 		defer a.mu.Unlock()
 		startupFailed := a.phase == "share" && (a.resumePendingLocked() || p.ResumeAt != nil && a.prefs.ResumeAt == p.ResumeAt)
 		a.phase, a.drain = "", nil
+		canRetry = canRetry && a.cleanupIdleLocked()
 		a.changed()
 		a.status = worker.Status{}
 		if err != nil && a.ctx.Err() == nil {
@@ -661,6 +666,9 @@ func (a *runnerApp) startSharing(ctx context.Context) error {
 				a.delayResume(err)
 			} else {
 				a.recoveryFailed = true
+				if canRetry {
+					a.scheduleCleanupLocked()
+				}
 			}
 		}
 	}()
@@ -687,8 +695,20 @@ func (a *runnerApp) retryRecovery(*http.Request) error {
 func (a *runnerApp) beginRecovery() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.closed || a.ctx.Err() != nil {
+	a.beginRecoveryLocked(false)
+}
+
+func (a *runnerApp) beginRecoveryLocked(automatic bool) {
+	if a.closed || a.ctx.Err() != nil || a.phase != "" || a.updateReady {
 		return
+	}
+	recoverVMs := a.host.recover
+	a.cleanupRetryAt = time.Time{}
+	if automatic {
+		a.cleanupAttempts++
+		recoverVMs = a.host.retryCleanup
+	} else {
+		a.cleanupAttempts = 0
 	}
 	a.phase = "recover"
 	a.changed()
@@ -696,7 +716,8 @@ func (a *runnerApp) beginRecovery() {
 	a.wg.Add(1)
 	go func() {
 		defer a.wg.Done()
-		err := a.host.recover(a.ctx, a.dir, &runnerRouter{app: a})
+		err := recoverVMs(a.ctx, a.dir, &runnerRouter{app: a})
+		canRetry := a.repairable(err)
 		a.actions.Lock()
 		defer a.actions.Unlock()
 		a.mu.Lock()
@@ -711,6 +732,11 @@ func (a *runnerApp) beginRecovery() {
 		a.status = worker.Status{}
 		if err != nil {
 			a.status = worker.Status{State: "error", Message: err.Error()}
+			if canRetry {
+				a.scheduleCleanupLocked()
+			}
+		} else {
+			a.cleanupAttempts = 0
 		}
 	}()
 }
@@ -723,6 +749,7 @@ func (s runnerSnapshot) sharingReason() string {
 }
 
 type runnerView struct {
+	Health                                                          runnerHealth
 	LocalActivity                                                   localui.RunnerActivity
 	MaxRunners, WarmPool                                            int
 	ReserveRevision                                                 string
@@ -750,7 +777,7 @@ func (a *runnerApp) render(w http.ResponseWriter, code int, message, saved strin
 	if window.Start == "" {
 		window.Start, window.End = "18:00", "08:00"
 	}
-	v := runnerView{LocalActivity: s.LocalActivity, MaxRunners: s.MaxRunners, WarmPool: s.WarmPool, ReserveRevision: s.reserveRevision(), Connections: s.Connections, IdleOnly: s.IdleOnly, Window: window,
+	v := runnerView{Health: s.Health, LocalActivity: s.LocalActivity, MaxRunners: s.MaxRunners, WarmPool: s.WarmPool, ReserveRevision: s.reserveRevision(), Connections: s.Connections, IdleOnly: s.IdleOnly, Window: window,
 		SmartSharing: s.SmartSharing, SmartSupported: s.SmartSupported, SmartActive: s.Sharing != nil, SharingReason: s.sharingReason(),
 		MaxCPUs: max(0, s.TotalCPU-s.ReserveCPU), MaxGiB: float64(max(0, s.TotalMemoryMiB-s.ReserveMemoryMiB)) / 1024,
 		MultipassState: s.MultipassState, MacOS: runtime.GOOS == "darwin",

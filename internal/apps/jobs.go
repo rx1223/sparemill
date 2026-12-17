@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/rx1223/sparemill/internal/coordinator"
+	"github.com/rx1223/sparemill/internal/deviceapi"
 	"github.com/rx1223/sparemill/internal/localui"
 )
 
@@ -81,6 +82,23 @@ func jobCSV(report coordinator.JobReport) ([]byte, error) {
 	return buf.Bytes(), w.Error()
 }
 
+// A pool can include devices shared across repositories. Count each Mac once
+// and include all active allocations from this Coordinator on those Macs.
+// Snapshot the hub only after releasing control.mu.
+func (c *control) dashboardPool(report *coordinator.JobReport, engine *coordinator.Coordinator, hosts []deviceapi.DeviceSnapshot, receipts []deviceapi.LeaseEvidence) {
+	allocated := map[string]coordinator.PoolUsage{}
+	if c.hub == nil {
+		engine.AddAllocations(allocated, receipts)
+	} else {
+		for _, repo := range c.hub.snapshot().Repositories {
+			if e := repo.panel.routing.Load(); e != nil {
+				e.AddAllocations(allocated, receipts)
+			}
+		}
+	}
+	report.Dashboard.SetPool(hosts, allocated, time.Now())
+}
+
 func (c *control) serveJobs(w http.ResponseWriter, r *http.Request) {
 	cli := r.URL.Path == "/cli/jobs"
 	c.mu.RLock()
@@ -93,8 +111,11 @@ func (c *control) serveJobs(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	report := c.engine.JobReport(c.reg.LeaseHistory())
+	engine := c.engine
+	receipts := c.reg.LeaseHistory()
+	report := engine.JobReport(receipts)
 	c.mu.RUnlock()
+	c.dashboardPool(&report, engine, c.eligibleDevices(time.Now()), receipts)
 	w.Header().Set("Cache-Control", "no-store")
 	if r.URL.Path == "/jobs.csv" || cli && r.URL.Query().Get("format") == "csv" {
 		data, err := jobCSV(report)

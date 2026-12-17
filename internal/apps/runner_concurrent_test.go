@@ -56,6 +56,48 @@ func TestConcurrentSettingsSurfaces(t *testing.T) {
 	}
 }
 
+func TestReadyVMHintDoesNotChangeLegacyClaimBody(t *testing.T) {
+	requests := make(chan string, 3)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var legacy struct {
+			CPUs       int    `json:"cpus"`
+			MemoryMiB  int    `json:"memory_mib"`
+			Arch       string `json:"arch"`
+			MaxRunners int    `json:"max_runners"`
+			Docker     bool   `json:"docker"`
+		}
+		d := json.NewDecoder(r.Body)
+		d.DisallowUnknownFields()
+		if err := d.Decode(&legacy); err != nil || legacy.CPUs != 2 || legacy.MemoryMiB != 3072 || !legacy.Docker {
+			t.Errorf("legacy claim body changed: %v", err)
+		}
+		requests <- r.Header.Get("X-SpareMill-Warm-Ready")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	a := &runnerApp{ctx: context.Background(), dir: t.TempDir(), phase: "share", drain: make(chan struct{})}
+	a.prefs.setTeams([]runnerTeam{{ID: "alpha", CoordinatorURL: server.URL, Token: "test"}})
+	router := &runnerRouter{app: a}
+	for _, tc := range []struct {
+		pool, ready int
+		want        string
+	}{{1, 0, ""}, {1, 1, "1"}, {0, 1, ""}} {
+		a.prefs.WarmPool = tc.pool
+		a.status.WarmReady = tc.ready
+		if l, err := router.Claim(a.ctx, 2, 3072, "arm64"); err != nil || l != nil {
+			t.Fatal(l, err)
+		}
+		select {
+		case value := <-requests:
+			if value != tc.want {
+				t.Fatalf("warm hint %q, want %q", value, tc.want)
+			}
+		default:
+			t.Fatal("claim missing")
+		}
+	}
+}
+
 func TestMultipleLeasesOnOneTeamDrainIndependently(t *testing.T) {
 	var count atomic.Int32
 	done := make(chan string, 3)

@@ -203,8 +203,10 @@ func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
 			c.mu.RUnlock()
 			return status, data
 		}
-		report := engine.JobReport(c.reg.LeaseHistory())
+		receipts := c.reg.LeaseHistory()
+		report := engine.JobReport(receipts)
 		c.mu.RUnlock()
+		c.dashboardPool(&report, engine, eligible, receipts)
 		report.Warning = nativeText(lang, report.Warning)
 		for i := range report.Jobs {
 			report.Jobs[i].RetryDetail = nativeText(lang, report.Jobs[i].RetryDetail)
@@ -214,6 +216,8 @@ func (c *control) DesktopSnapshot(lang string) (any, map[string]any) {
 			return status, data
 		}
 		snap, err := c.observeNative(c.ctx, engine, false)
+		report.Dashboard.ObserveGitHub(err)
+		data["jobs"] = report
 		queue := policy.queueReport(snap, eligible, settings.MinimumCPUs(), settings.MemoryMiB, lang)
 		if err != nil {
 			queue["warning"] = nativeText(lang, err.Error())

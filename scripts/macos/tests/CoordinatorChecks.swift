@@ -75,7 +75,68 @@
         checkExternalRepositoryChange()
         checkAccessAndInvites()
         checkWorkflows()
-        print("Passed Coordinator setup, scheduling, navigation, access, invitation, workflow, URL and translation checks")
+        checkDashboard()
+        print("Passed Coordinator dashboard, setup, scheduling, navigation, access, invitation, workflow, URL and translation checks")
+    }
+
+    @MainActor private static func checkDashboard() {
+        let model = NativePanelModel(role: "coordinator") { _,_ in }
+        let empty = DashboardSummary(data: [:])
+        precondition(!empty.visible && empty.localShare == "—" && empty.hostedCount() == "—")
+        precondition(empty.data.price("net_usd") == "—")
+        let firstScan = DashboardSummary(data: ["local_jobs":1,"hosted_jobs":1,"partial":true,"local_percent":50.0,"net_usd":0.0025])
+        precondition(firstScan.visible && firstScan.localShare == "50.0%")
+        precondition(firstScan.data.price("net_usd") == "US$0.0025")
+        precondition(DashboardSummary(data: ["pool":["devices":1]]).visible)
+        precondition(DashboardSummary(data: ["health":[["code":"github_sync","count":1]]]).visible)
+        let unsynced = DashboardSummary(data: ["hosted_jobs":0, "local_percent":100, "hosted_synced_at":NSNull()])
+        precondition(unsynced.localShare == "—" && unsynced.hostedCount() == "—")
+        let pool: Record = ["online": 2, "reporting": 2, "used_cpus": 4, "max_cpus": 10, "used_memory_mib": 8192, "max_memory_mib": 15360]
+        let data: Record = [
+            "hosted_synced_at": "2026-08-10T03:04:05Z", "local_percent": 37.5,
+            "today_hosted": 0, "hosted_jobs": 5, "net_usd": -0.006, "pool":pool,
+            "local": ["run": ["p50": 30, "p95": 75], "total": ["p50":50]],
+            "hosted": ["run": ["p50": 40, "p95": 60], "total": ["p50":0]],
+        ]
+        let summary = DashboardSummary(data: data)
+        precondition(!summary.hasRoutedRuns && summary.comparisonData(routeOnly: true).countText("hosted_jobs") == "5")
+        var scoped = data
+        scoped["routed"] = ["hosted_jobs": 2, "net_usd": 0.021, "hosted_after_failure": 1,
+                            "weighted_run_change_percent": 9.1, "weighted_total_change_percent": -11.3]
+        let both = DashboardSummary(data: scoped)
+        let routed = both.comparisonData(routeOnly: true)
+        precondition(both.hasRoutedRuns && routed.countText("hosted_jobs") == "2")
+        precondition(routed.price("net_usd") == "US$0.021" && routed.countText("hosted_after_failure") == "1")
+        precondition(both.comparisonData(routeOnly: false).price("net_usd") == "−US$0.006")
+        precondition(DashboardSummary.change(routed.number("weighted_run_change_percent")) == "+9.1%")
+        precondition(DashboardSummary.change(routed.number("weighted_total_change_percent")) == "-11.3%")
+        precondition(DashboardSummary.change(nil) == "—")
+        precondition(summary.localShare == "37.5%")
+        precondition(summary.hostedCount() == "5" && summary.hostedCount(today: true) == "0")
+        precondition(summary.data.price("net_usd") == "−US$0.006")
+        precondition(summary.delta("run", percentile: "p50") == "-25.0%")
+        precondition(summary.delta("run", percentile: "p95") == "+25.0%")
+        precondition(summary.delta("total", percentile: "p50") == "—")
+        precondition(summary.delta("setup", percentile: "p50") == "—")
+        precondition(DashboardSummary.shared(pool, memory: false) == "4 / 10 vCPU")
+        precondition(DashboardSummary.shared(pool, memory: true) == "8.0 / 15.0 GiB")
+        precondition(DashboardSummary.shared(["reporting":0], memory: true) == "—")
+        var partialPool = pool
+        partialPool["online"] = 3
+        precondition(DashboardSummary.shared(partialPool, memory: false) == "4 / — vCPU")
+        let missing: Record = ["p50":NSNull(), "p95":0]
+        precondition(missing.seconds("p50") == "—" && missing.seconds("p95") == "0 s")
+        for code in ["offline", "disk", "device_error"] {
+            precondition(DashboardHealth(code: code, model: model).destination == .devices)
+        }
+        precondition(DashboardHealth(code: "github_auth", model: model).destination == .github)
+        precondition(DashboardHealth(code: "github_sync", model: model).destination == nil)
+        precondition(DashboardHealth(code: "hosted_sync", model: model).destination == .jobs)
+        precondition(DashboardHealth(code: "cleanup", model: model).destination == .jobs)
+        precondition(DashboardHealth(code: "hosted_after_failure", model: model).destination == .jobs)
+        model.chinese = true
+        precondition(DashboardHealth(code: "history", model: model).button == "任务记录…")
+        precondition(DashboardHealth(code: "disk", model: model).message.contains("磁盘"))
     }
 
     @MainActor private static func checkSetup() {

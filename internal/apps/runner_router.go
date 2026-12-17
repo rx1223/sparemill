@@ -86,7 +86,10 @@ func (r *runnerRouter) Claim(ctx context.Context, cpu, memory int, arch string) 
 			// heartbeat has noticed. The outer worker deadline is 45 seconds.
 			request, cancel = context.WithTimeout(ctx, 20*time.Second)
 		}
-		lease, err := client.ClaimWithSlots(request, cpu, memory, arch, limit)
+		lease, err := client.ClaimOffer(request, protocol.Offer{
+			CPUs: cpu, MemoryMiB: memory, Arch: arch, MaxRunners: max(1, limit), Docker: true,
+			WarmReady: status.WarmReady > 0 && resources.WarmPool > 0,
+		})
 		cancel()
 		if err != nil {
 			// The worker exposes claim errors in the local status message.

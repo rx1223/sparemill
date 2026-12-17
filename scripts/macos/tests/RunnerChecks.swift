@@ -1,6 +1,15 @@
 @main
 enum RunnerModelChecks {
     static func main() {
+        precondition(!RunnerHealth([:]).needsAttention)
+        let retry = RunnerHealth(["health": ["cleanup": "scheduled", "retry_number": 1,
+                                           "retry_limit": 3, "retry_at": "2026-12-17T12:34:56.123456Z"]])
+        precondition(retry.needsAttention && retry.retryAt != nil && !retry.connectionIssue)
+        let manual = RunnerHealth(["health": ["cleanup": "manual", "retry_number": 1, "retry_limit": 3,
+                                            "retry_at": "2026-12-17T12:34:56Z", "denied": 1, "unreachable": 2]])
+        precondition(manual.retryAt == nil && manual.connectionIssue && manual.denied == 1 && manual.unreachable == 2)
+        precondition(RunnerHealth(["health": ["disk_blocked": true]]).needsAttention)
+        print("Runner health, automatic cleanup and manual repair checks passed.")
         let login = NSAppleEventDescriptor(eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEOpenApplication),
                                            targetDescriptor: nil, returnID: AEReturnID(kAutoGenerateReturnID),
                                            transactionID: AETransactionID(kAnyTransactionID))

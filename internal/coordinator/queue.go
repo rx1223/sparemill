@@ -185,6 +185,7 @@ func (c *Coordinator) refreshQueue(ctx context.Context) error {
 	c.nextScan = b.started.Add(scanInterval)
 	if c.settings.SmartFallback {
 		c.nextScan = b.started.Add(smartScanInterval)
+		c.warmScan.record(b.cursor, now)
 	}
 	if c.scanCursor != nil {
 		d.truncated = true

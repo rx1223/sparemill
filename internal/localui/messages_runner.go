@@ -74,6 +74,7 @@ var runnerEnglish = map[string]string{
 	"本机保留的内存须为 0 到 %d MiB 之间的数值":  "Reserve between 0 and %d MiB of memory.",
 	"请先将这台电脑与协调端配对":               "Pair this computer with Coordinator first.",
 	"请先点击「重试回收」并等待完成":             "Select Retry cleanup and wait for it to finish.",
+	"请先检查虚拟机状态，再手动重试回收":           "Check the VM state, then retry cleanup manually.",
 	"正在连接协调端":                     "Connecting to Coordinator",
 	"请先与协调端配对":                    "Pair with Coordinator first.",
 	"正在检查上次退出时留下的虚拟机":             "Checking the VM from the previous session",

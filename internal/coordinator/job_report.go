@@ -30,6 +30,7 @@ type JobRecord struct {
 	EstimateSamples           int        `json:"estimate_samples"`
 	EstimatedRemainingSeconds *int64     `json:"estimated_remaining_seconds"`
 	DeletedAt                 *time.Time `json:"vm_deleted_at"`
+	CleanupSeconds            *int64     `json:"cleanup_seconds"`
 	RetryStatus               string     `json:"retry_status,omitempty"`
 	RetryDetail               string     `json:"retry_detail,omitempty"`
 }
@@ -39,6 +40,7 @@ func (j JobRecord) PastMedian() bool {
 }
 
 type JobReport struct {
+	Dashboard Dashboard     `json:"dashboard"`
 	Jobs      []JobRecord   `json:"jobs"`
 	Savings   SavingsReport `json:"savings"`
 	Insights  JobInsights   `json:"insights"`
@@ -83,12 +85,22 @@ func (c *Coordinator) JobReport(receipts []deviceapi.LeaseEvidence) JobReport {
 		r.Warning += "GitHub 任务记录同步暂未完成，将重试。"
 	}
 	matched := map[string]bool{}
+	// A rerun can assign a new job ID to an unchanged result. Retain the
+	// earliest attempt per execution so a single-use runner is not billed twice.
+	seen := make(map[executionIdentity]int)
+	verifiedEntries := 0
+	delayedCleanup := 0
+	window := now.UTC().AddDate(0, 0, -30)
+	historyError, syncError := h.loadErr != nil || h.saveErr != nil, h.syncErr
 	for _, entry := range h.entries {
 		if entry.Conflict {
 			r.Conflicts++
 			continue
 		}
 		ev := entry.Evidence
+		if ev.LeaseID != "" {
+			verifiedEntries++
+		}
 		j := entry.Job
 		if !entry.ObservedPair || ev.LeaseID == "" || ev.RunnerID <= 0 || ev.RunnerID != j.RunnerID || j.RunnerName != "local-ci-"+ev.LeaseID {
 			continue
@@ -108,10 +120,24 @@ func (c *Coordinator) JobReport(receipts []deviceapi.LeaseEvidence) JobReport {
 		}
 		if j.Status == "completed" {
 			row.RunSeconds = intervalSeconds(j.StartedAt, j.CompletedAt)
+			row.CleanupSeconds = intervalSeconds(j.CompletedAt, ev.VMDeletedAt)
 			if c.settings.AutoRetryRunnerLoss && j.Attempt == 1 && j.Conclusion == "failure" && row.RetryStatus == "" &&
 				entry.Retry.LostAt.IsZero() && ev.RunnerInterruptedAt.IsZero() {
 				row.RetryStatus, row.RetryDetail = "no_loss", "未记录设备中断，保留本次失败结果。"
 			}
+		}
+		if j.Status == "completed" && !j.StartedAt.IsZero() && !j.CompletedAt.IsZero() {
+			key := executionIdentity{j.RunID, j.RunnerID, j.Name, j.StartedAt.UnixNano(), j.CompletedAt.UnixNano()}
+			if i, ok := seen[key]; ok {
+				if earlierExecution(row.Attempt, row.JobID, r.Jobs[i].Attempt, r.Jobs[i].JobID) {
+					r.Jobs[i] = row
+				}
+				continue
+			}
+			seen[key] = len(r.Jobs)
+		}
+		if j.Status == "completed" && ev.VMDeletedAt.IsZero() && j.CompletedAt.After(window) && now.Sub(j.CompletedAt) > 10*time.Minute {
+			delayedCleanup++
 		}
 		r.Jobs = append(r.Jobs, row)
 	}
@@ -123,6 +149,16 @@ func (c *Coordinator) JobReport(receipts []deviceapi.LeaseEvidence) JobReport {
 	}
 	sort.Slice(r.Jobs, func(i, j int) bool { return r.Jobs[i].JobID > r.Jobs[j].JobID })
 	r.Savings = estimateSavings(r.Jobs, now)
+	r.Savings.HistoryAtLimit = verifiedEntries >= maxTrackedJobs
 	r.Insights = analyzeJobs(r.Jobs, r.Savings.WindowStart, r.Savings.WindowEnd)
+	samples, synced, partial, failed := c.hostedSamples()
+	r.Dashboard = buildDashboard(r.Jobs, samples, now, synced, partial || r.Savings.HistoryAtLimit || historyError || r.Conflicts > 0, failed)
+	if historyError || r.Conflicts > 0 {
+		r.Dashboard.Health = append(r.Dashboard.Health, HealthIssue{"history", max(1, r.Conflicts)})
+	}
+	if delayedCleanup > 0 {
+		r.Dashboard.Health = append(r.Dashboard.Health, HealthIssue{"cleanup", delayedCleanup})
+	}
+	r.Dashboard.ObserveGitHub(syncError)
 	return r
 }

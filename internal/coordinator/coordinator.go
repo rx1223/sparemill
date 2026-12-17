@@ -78,6 +78,7 @@ type Coordinator struct {
 	isolatedHistory   bool
 	settings          Settings
 	history           jobHistory
+	comparisons       hostedJournal
 	hosted            hostedWriter
 	smartSource       *githubapp.Source // protected by api.mu
 	smartAPI          *githubAPI
@@ -95,6 +96,7 @@ type Coordinator struct {
 	permits     map[string]*poolDemand
 	preferSince time.Time // guarded by claimMu, cleared after a successful placement
 	nextScan    time.Time
+	warmScan    warmScanState // shared by all devices, under claimMu
 	pendingScan *queueBatch
 	scanCursor  *queueCursor
 	scanErr     error
@@ -138,6 +140,7 @@ func NewWithKeyDir(settings Settings, stateDir, keyDir string) (*Coordinator, er
 	}
 	c.history.autoRetry = settings.AutoRetryRunnerLoss
 	c.history.open(stateDir, settings.Repository)
+	c.comparisons.open(stateDir, settings.Repository)
 	for _, e := range c.history.entries {
 		if e.Retry.Generic && e.Retry.holds() && archPolicy(e.Evidence.Arch, e.Retry.AutoArch) != settings.DefaultArch {
 			return nil, errors.New("使用仓库默认架构的任务正在重跑，请在重跑结束后更改默认架构")
@@ -310,6 +313,14 @@ func (c *Coordinator) ClaimWithFleet(ctx context.Context, deviceID string, offer
 	if err := c.refreshQueue(ctx); err != nil {
 		return nil, err
 	}
+	if offer.WarmReady && c.warmRunChanged(ctx, offer) {
+		// A hint can only invalidate an empty cache. Scan and authorize
+		// through the same path as a cold claim, including the live recheck.
+		c.nextScan = time.Time{}
+		if err := c.refreshQueue(ctx); err != nil {
+			return nil, err
+		}
+	}
 	// GitHub assigns a queued job to any matching registration. Until an
 	// outstanding rerun is accounted for, keep its original device out of
 	// the pool even if it has already reconnected.
@@ -333,6 +344,14 @@ func (c *Coordinator) ClaimWithFleet(ctx context.Context, deviceID string, offer
 	}
 	if pool == nil {
 		return nil, nil
+	}
+	// Boosting an elastic job beyond the ready guest's size makes Runner
+	// discard that guest and cold-start a new one, missing a short route.
+	// Never enlarge the live offer or reduce a required minimum.
+	if offer.WarmReady && pool.smart != nil && pool.smart.short() && !c.settings.Docker &&
+		pool.cpus <= protocol.DefaultCPUs && pool.memoryMiB == protocol.DefaultMemoryMiB &&
+		cpus >= protocol.DefaultCPUs && memoryMiB >= protocol.DefaultMemoryMiB {
+		cpus, memoryMiB = protocol.DefaultCPUs, protocol.DefaultMemoryMiB
 	}
 	// Recheck visibility immediately before minting every credential.
 	branch, verifiedAt, err := c.checkRepository(ctx, true)
@@ -386,7 +405,8 @@ func (c *Coordinator) ClaimWithFleet(ctx context.Context, deviceID string, offer
 			return nil, err
 		}
 		label = pool.smart.label(hex.EncodeToString(suffix[:]))
-		r.Smart = &smartLease{JobID: pool.smart.job.ID, Label: label, SHA: pool.smart.run.HeadSHA, Deadline: pool.smart.Deadline}
+		r.Smart = &smartLease{JobID: pool.smart.job.ID, Label: label, SHA: pool.smart.run.HeadSHA, Deadline: pool.smart.Deadline,
+			Short: pool.smart.short()}
 		r.CheckIdleAfter = pool.smart.Deadline.Add(smartIdleGrace)
 	}
 	err = c.updateLedger(func(next *ledger) {

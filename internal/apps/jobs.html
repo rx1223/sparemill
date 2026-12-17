@@ -7,9 +7,25 @@
 <h1>任务记录</h1>
 <p><a href="/">返回 Coordinator</a> · <a href="/jobs">刷新</a> · <a href="/jobs.csv" download>导出 CSV</a></p>
 {{if .Warning}}<p class="error" role="alert">{{.Warning}}</p>{{end}}
+{{with .Dashboard}}
+<section class="card">
+  <h2>仓库仪表盘 · 近 30 天</h2>
+  <div class="job-metrics">
+    <div>今日完成<strong>{{.TodayLocal}} 本地 · {{if .LocalPercent}}{{.TodayHosted}}{{else}}—{{end}} 托管</strong></div>
+    <div>本地占比<strong>{{if .LocalPercent}}{{metric .LocalPercent 1}}%{{else}}—{{end}}</strong></div>
+    <div>池内在线设备<strong>{{.Pool.Online}} / {{.Pool.Devices}}</strong></div>
+  </div>
+  <p>可用 {{.Pool.FreeCPUs}} vCPU · {{.Pool.FreeMemoryMiB}} MiB　本管理端已分配 {{.Pool.UsedCPUs}} vCPU · {{.Pool.UsedMemoryMiB}} MiB{{if and .Pool.Reporting (eq .Pool.Reporting .Pool.Online)}}　共享上限 {{.Pool.MaxCPUs}} vCPU · {{.Pool.MaxMemoryMiB}} MiB{{end}}</p>
+  {{range .Health}}<p class="notice">{{if eq .Code "offline"}}未收到近期心跳，请检查共享端连接。{{else if eq .Code "disk"}}设备磁盘空间不足，请释放空间。{{else if eq .Code "device_error"}}请检查共享端运行状态。{{else if eq .Code "cleanup"}}VM 删除超过 10 分钟未确认，请检查共享端。{{else if eq .Code "github_auth"}}请在 GitHub 连接中检查仓库权限。{{else if eq .Code "hosted_after_failure"}}本地失败后托管重跑成功，请对照日志。{{else}}请检查历史同步状态及 GitHub 权限。{{end}} · {{.Count}}</p>{{end}}
+  {{if or .Partial .SyncFailed}}<p class="muted">历史数据不完整，同步更多任务后估算结果会变化。</p>{{end}}
+  {{template "comparison" .}}
+  {{with .Routed}}<details class="job-details"><summary>仅含 SpareMill route 的运行</summary>{{template "comparison" .}}</details>{{end}}
+  <p class="muted">统计同一工作流中同名任务和同组分片。仅用同名、同分片的成功托管记录估算本地成功任务的替代价值，未扣免费额度和本机成本。准备 VM 可能与等待重叠。</p>
+</section>
+{{end}}
 {{with .Savings}}
-<section class="card" aria-labelledby="local-compute">
-  <h2 id="local-compute">近 {{.WindowDays}} 天 · GitHub 托管费用估算</h2>
+<details class="card job-details">
+  <summary>单独参考 · 按本地执行时长折算的等值费用</summary>
   <div class="job-metrics">
     <div>按标准 Linux 价格折算<strong>USD {{printf "%.3f" .EstimatedUSD}}</strong></div>
     <div>折算分钟数<strong>{{.Minutes}}</strong></div>
@@ -23,7 +39,7 @@
     <p>x64 · {{.X64Minutes}} 分钟 × USD {{printf "%.3f" .X64USDPerMinute}}/分钟<br>arm64 · {{.ARM64Minutes}} 分钟 × USD {{printf "%.3f" .ARM64USDPerMinute}}/分钟</p>
     <p>仅统计保留记录中已核对执行设备的本地任务，按每次执行时长向上取整到分钟，失败和重试分别计算。云端任务、排队和 VM 准备时间不计入。<a href="https://docs.github.com/en/billing/reference/actions-runner-pricing" target="_blank" rel="noreferrer">查看标准双核 Linux 单价</a></p>
   </details>
-</section>
+</details>
 {{end}}
 {{if .Jobs}}
 {{with .Insights}}
@@ -60,3 +76,25 @@
 {{else}}<p>暂无已核对执行设备的任务记录。</p>{{end}}
 {{end}}
 {{define "timing"}}{{with .}}<strong>{{.MedianSeconds}} 秒</strong>{{.Workflow}} / {{.Name}}<small>{{.Arch}} · {{.Samples}} 次记录</small>{{else}}<strong>—</strong><small>历史记录不足</small>{{end}}{{end}}
+{{define "comparison"}}
+<p>{{.LocalJobs}} 本地 · {{if .LocalPercent}}{{.HostedJobs}}{{else}}—{{end}} 托管 · 可比成功样本 {{.ComparableLocal}} / {{.ComparableHosted}}</p>
+<div class="job-metrics">
+  <div>预计替代价值<strong>{{if .EstimatedUSD}}USD {{metric .EstimatedUSD 4}}{{else}}—{{end}}</strong></div>
+  <div>Route · {{.RouteMinutes}} min<strong>{{if .RouteUSD}}USD {{metric .RouteUSD 3}}{{else}}—{{end}}</strong></div>
+  <div>扣除 route 后<strong>{{if .NetUSD}}USD {{metric .NetUSD 4}}{{else}}—{{end}}</strong></div>
+</div>
+{{if .HostedMinutesUSD}}<p>实际观察到的托管任务 {{.HostedMinutes}} 分钟，按标价约 USD {{metric .HostedMinutesUSD 3}}，含兜底和重跑，不含 route。</p>{{end}}
+{{if .WeightedRunChange}}<p>按相同任务分布比较，本地执行耗时相对托管变化 {{metric .WeightedRunChange 1}}%。正值表示本地更慢。route 耗时单列。</p>{{end}}
+<details class="job-details"><summary>汇总耗时 · P50 / P95（秒）</summary>
+<table class="job-table"><thead><tr><th>阶段</th><th>本地</th><th>GitHub</th></tr></thead><tbody>
+<tr><td>等待</td><td>{{template "span" .Local.Queue}}</td><td>{{template "span" .Hosted.Queue}}</td></tr>
+<tr><td>执行</td><td>{{template "span" .Local.Run}}</td><td>{{template "span" .Hosted.Run}}</td></tr>
+<tr><td>创建到完成</td><td>{{template "span" .Local.Total}}</td><td>{{template "span" .Hosted.Total}}</td></tr>
+<tr><td>VM 准备</td><td>{{template "span" .Local.Setup}}</td><td>—</td></tr>
+<tr><td>VM 清理</td><td>{{template "span" .Local.Cleanup}}</td><td>—</td></tr>
+<tr><td>Route</td><td>—</td><td>{{template "span" .RouteRuntime}}</td></tr>
+</tbody></table>
+{{range .Comparisons}}<p>{{.Workflow}} · {{.Name}}<br>本地 {{template "span" .Local.Run}} · GitHub {{template "span" .Hosted.Run}}</p>{{end}}
+</details>
+{{end}}
+{{define "span"}}{{if .Samples}}{{.P50}} / {{.P95}} <small>n={{.Samples}}</small>{{else}}—{{end}}{{end}}

@@ -235,7 +235,7 @@ func (a *runnerApp) resumeWhenDue() {
 	defer a.wg.Done()
 	for {
 		a.mu.Lock()
-		at, ready := a.nextResumeLocked()
+		at, ready := a.nextWakeLocked()
 		a.mu.Unlock()
 		var wake <-chan time.Time
 		if ready {
@@ -246,6 +246,10 @@ func (a *runnerApp) resumeWhenDue() {
 				a.actions.Lock()
 				a.mu.Lock()
 				next, pending := a.nextResumeLocked()
+				if a.cleanupDueLocked(time.Now()) {
+					a.beginRecoveryLocked(true)
+					pending = false
+				}
 				a.mu.Unlock()
 				if pending && !next.After(time.Now()) {
 					if err := a.startSharing(a.ctx); err != nil && a.ctx.Err() == nil {

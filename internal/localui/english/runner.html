@@ -4,7 +4,7 @@
 {{if .Error}}<p class="error" role="alert">{{tr .Error}}</p>{{end}}
 {{if .Confirmation}}<p class="notice" role="status">{{tr .Confirmation}}</p>{{end}}
 
-{{if .Paired}}
+{{if or .Paired .Retry (eq .Phase "recover")}}
 <section class="card" id="sharing-state" data-phase="{{.Phase}}" data-repair="{{.ShowRepair}}" data-primary="{{range .Connections}}{{if .Selected}}{{.ID}}{{end}}{{end}}">
   <div id="local-activity">
     <div class="row"><h2>Sharing status</h2><span class="pill">{{tr .State}}</span></div>
@@ -29,6 +29,12 @@
     </div>
     {{end}}
     {{if .Message}}<p role="status">{{tr .Message}}</p>{{end}}
+    {{with .Health}}
+    {{if .RetryAt}}<p class="notice">Automatic cleanup retry <strong>{{.RetryNumber}} / {{.RetryLimit}}</strong> · <time datetime="{{.RetryAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.RetryAt.Local.Format "15:04:05"}}</time></p>{{end}}
+    {{if .Denied}}<p class="notice">Teams denying access · <strong>{{.Denied}}</strong>. Check the pairing with an administrator.</p>{{end}}
+    {{if .Unreachable}}<p class="notice">Unreachable teams · <strong>{{.Unreachable}}</strong>. Retrying automatically.</p>{{end}}
+    {{if .DiskBlocked}}<p class="notice">Check the VM volume and available space. Runner will check again automatically.</p>{{end}}
+    {{end}}
   </div>
   <p id="activity-unavailable" class="muted" role="status" hidden>Local activity is temporarily unavailable. Retrying…</p>
   {{if .ResumeLabel}}<p role="status">Sharing resumes at <strong>{{.ResumeLabel}}</strong> local time. If a job is still finishing, sharing resumes once it finishes.</p>{{end}}

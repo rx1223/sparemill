@@ -7,9 +7,25 @@
 <h1>Job history</h1>
 <p><a href="/">Back to Coordinator</a> · <a href="/jobs">Refresh</a> · <a href="/jobs.csv" download>Export CSV</a></p>
 {{if .Warning}}<p class="error" role="alert">{{tr .Warning}}</p>{{end}}
+{{with .Dashboard}}
+<section class="card">
+  <h2>Repository dashboard · Last 30 days</h2>
+  <div class="job-metrics">
+    <div>Completed today<strong>{{.TodayLocal}} local · {{if .LocalPercent}}{{.TodayHosted}}{{else}}—{{end}} hosted</strong></div>
+    <div>Local share<strong>{{if .LocalPercent}}{{metric .LocalPercent 1}}%{{else}}—{{end}}</strong></div>
+    <div>Devices online<strong>{{.Pool.Online}} / {{.Pool.Devices}}</strong></div>
+  </div>
+  <p>Available {{.Pool.FreeCPUs}} vCPU · {{.Pool.FreeMemoryMiB}} MiB　Allocated by this Coordinator {{.Pool.UsedCPUs}} vCPU · {{.Pool.UsedMemoryMiB}} MiB{{if and .Pool.Reporting (eq .Pool.Reporting .Pool.Online)}}　Sharing limit {{.Pool.MaxCPUs}} vCPU · {{.Pool.MaxMemoryMiB}} MiB{{end}}</p>
+  {{range .Health}}<p class="notice">{{if eq .Code "offline"}}No recent heartbeat. Check Runner connectivity.{{else if eq .Code "disk"}}Low disk space. Free space on the device.{{else if eq .Code "device_error"}}Review Runner health.{{else if eq .Code "cleanup"}}VM deletion unconfirmed for over ten minutes. Check the Runner.{{else if eq .Code "github_auth"}}Check repository access in GitHub Connections.{{else if eq .Code "hosted_after_failure"}}Failed locally and passed on hosted retry. Compare the logs.{{else}}Review history sync and GitHub access.{{end}} · {{.Count}}</p>{{end}}
+  {{if or .Partial .SyncFailed}}<p class="muted">History is incomplete. Estimates can change as additional GitHub jobs arrive.</p>{{end}}
+  {{template "comparison" .}}
+  {{with .Routed}}<details class="job-details"><summary>Only runs with a SpareMill route</summary>{{template "comparison" .}}</details>{{end}}
+  <p class="muted">Counts include executed shards in the same workflow and job family. Estimates use successful jobs with matching workflow and exact job names, including shard number. Hosted list prices exclude plan credits and local costs. VM preparation can overlap the wait.</p>
+</section>
+{{end}}
 {{with .Savings}}
-<section class="card" aria-labelledby="local-compute">
-  <h2 id="local-compute">Estimated GitHub-hosted value · Last {{.WindowDays}} days</h2>
+<details class="card job-details">
+  <summary>Separate reference · Equivalent price at local runtime</summary>
   <div class="job-metrics">
     <div>Standard Linux equivalent<strong>USD {{printf "%.3f" .EstimatedUSD}}</strong></div>
     <div>Rounded minutes<strong>{{.Minutes}}</strong></div>
@@ -23,7 +39,7 @@
     <p>x64 · {{.X64Minutes}} min × USD {{printf "%.3f" .X64USDPerMinute}}/min<br>arm64 · {{.ARM64Minutes}} min × USD {{printf "%.3f" .ARM64USDPerMinute}}/min</p>
     <p>Each completed local job rounds up to a whole minute, including failures and retries. Only retained jobs matched to a device count. Hosted jobs, queue time and VM setup are excluded. <a href="https://docs.github.com/en/billing/reference/actions-runner-pricing" target="_blank" rel="noreferrer">Standard two-core Linux prices</a></p>
   </details>
-</section>
+</details>
 {{end}}
 {{if .Jobs}}
 {{with .Insights}}
@@ -60,3 +76,25 @@
 {{else}}<p>No jobs have been matched to an executing device yet.</p>{{end}}
 {{end}}
 {{define "timing"}}{{with .}}<strong>{{.MedianSeconds}} s</strong>{{.Workflow}} / {{.Name}}<small>{{.Arch}} · {{.Samples}} jobs</small>{{else}}<strong>—</strong><small>Insufficient history</small>{{end}}{{end}}
+{{define "comparison"}}
+<p>{{.LocalJobs}} local · {{if .LocalPercent}}{{.HostedJobs}}{{else}}—{{end}} hosted · Matched successes {{.ComparableLocal}} / {{.ComparableHosted}}</p>
+<div class="job-metrics">
+  <div>Estimated replacement cost<strong>{{if .EstimatedUSD}}USD {{metric .EstimatedUSD 4}}{{else}}—{{end}}</strong></div>
+  <div>Route · {{.RouteMinutes}} min<strong>{{if .RouteUSD}}USD {{metric .RouteUSD 3}}{{else}}—{{end}}</strong></div>
+  <div>After route costs<strong>{{if .NetUSD}}USD {{metric .NetUSD 4}}{{else}}—{{end}}</strong></div>
+</div>
+{{if .HostedMinutesUSD}}<p>Observed hosted jobs used {{.HostedMinutes}} min, about USD {{metric .HostedMinutesUSD 3}} at list price, including fallbacks and reruns. Routing is separate.</p>{{end}}
+{{if .WeightedRunChange}}<p>Local execution time changed by {{metric .WeightedRunChange 1}}% relative to Hosted for the same job mix. Positive values mean longer local runs. Route time is separate.</p>{{end}}
+<details class="job-details"><summary>Pooled timings · P50 / P95 (seconds)</summary>
+<table class="job-table"><thead><tr><th>Phase</th><th>Local</th><th>GitHub</th></tr></thead><tbody>
+<tr><td>Wait</td><td>{{template "span" .Local.Queue}}</td><td>{{template "span" .Hosted.Queue}}</td></tr>
+<tr><td>Run</td><td>{{template "span" .Local.Run}}</td><td>{{template "span" .Hosted.Run}}</td></tr>
+<tr><td>Total</td><td>{{template "span" .Local.Total}}</td><td>{{template "span" .Hosted.Total}}</td></tr>
+<tr><td>VM setup</td><td>{{template "span" .Local.Setup}}</td><td>—</td></tr>
+<tr><td>VM cleanup</td><td>{{template "span" .Local.Cleanup}}</td><td>—</td></tr>
+<tr><td>Route</td><td>—</td><td>{{template "span" .RouteRuntime}}</td></tr>
+</tbody></table>
+{{range .Comparisons}}<p>{{.Workflow}} · {{.Name}}<br>Local {{template "span" .Local.Run}} · GitHub {{template "span" .Hosted.Run}}</p>{{end}}
+</details>
+{{end}}
+{{define "span"}}{{if .Samples}}{{.P50}} / {{.P95}} <small>n={{.Samples}}</small>{{else}}—{{end}}{{end}}

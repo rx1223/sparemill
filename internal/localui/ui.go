@@ -28,7 +28,7 @@ import (
 	"github.com/rx1223/sparemill/internal/updatefeed"
 )
 
-const Version = "0.24.0"
+const Version = "0.25.0"
 
 type Build func(context.Context, string) (http.Handler, func(), error)
 

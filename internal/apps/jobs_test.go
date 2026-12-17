@@ -10,6 +10,23 @@ import (
 	"github.com/rx1223/sparemill/internal/coordinator"
 )
 
+func TestDashboardRendersCostAndComparison(t *testing.T) {
+	pct, usd, seconds := 0.0, .012, 73.0
+	dist := coordinator.Distribution{Samples: 1, P50: &seconds, P95: &seconds}
+	d := coordinator.Dashboard{LocalPercent: &pct, NetUSD: &usd, WeightedRunChange: &pct,
+		Comparisons: []coordinator.JobComparison{{Workflow: "Unit", Name: "<sample>", Local: coordinator.PhaseTimings{Run: dist}}}}
+	d.Routed = &coordinator.Dashboard{EstimatedUSD: &usd}
+	var b bytes.Buffer
+	if err := jobsPage.ExecuteTemplate(&b, "page", coordinator.JobReport{Dashboard: d}); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"USD 0.0120", "0.0%", "73 / 73", "&lt;sample&gt;", "route"} {
+		if !strings.Contains(b.String(), want) {
+			t.Fatalf("missing comparison %q", want)
+		}
+	}
+}
+
 func TestJobCSVPreservesUnknownsZeroAndSafeText(t *testing.T) {
 	zero := int64(0)
 	deleted := time.Date(2026, 1, 4, 0, 5, 9, 0, time.UTC)

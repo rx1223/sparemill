@@ -11,6 +11,53 @@ import (
 	"github.com/rx1223/sparemill/internal/protocol"
 )
 
+type warmHintScheduler struct {
+	testScheduler
+	offers chan protocol.Offer
+}
+
+func (s *warmHintScheduler) ClaimOffer(_ context.Context, _ string, offer protocol.Offer) (*protocol.Lease, error) {
+	s.offers <- offer
+	return nil, nil
+}
+
+func TestWarmHeaderIsOnlyAnAuthenticatedClaimHint(t *testing.T) {
+	r, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &warmHintScheduler{offers: make(chan protocol.Offer, 2)}
+	server := httptest.NewServer(Handler(r, s, invalid))
+	defer server.Close()
+	c, err := NewClient(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	o := protocol.Offer{CPUs: 2, MemoryMiB: 3072, MaxRunners: 1, Docker: true, Arch: "arm64", WarmReady: true}
+	if _, err := c.ClaimOffer(ctx, o); err == nil || len(s.offers) != 0 {
+		t.Fatal("unauthenticated claim reached scheduler")
+	}
+	c.token, err = c.Pair(ctx, "Mac", testPairingCode(t, r))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, warm := range []bool{true, false} {
+		o.WarmReady = warm
+		if l, err := c.ClaimOffer(ctx, o); err != nil || l != nil {
+			t.Fatal(l, err)
+		}
+		select {
+		case got := <-s.offers:
+			if got != o {
+				t.Fatalf("got %+v want %+v", got, o)
+			}
+		default:
+			t.Fatal("claim missing")
+		}
+	}
+}
+
 func TestSmartSharingHeartbeatAndClaim(t *testing.T) {
 	r, err := Open(t.TempDir())
 	if err != nil {

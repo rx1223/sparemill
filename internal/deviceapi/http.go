@@ -16,6 +16,8 @@ import (
 	"github.com/rx1223/sparemill/internal/protocol"
 )
 
+const warmReadyHeader = "X-SpareMill-Warm-Ready"
+
 type Scheduler interface {
 	DeviceReported() error
 	Claim(context.Context, string, int, int, string) (*protocol.Lease, error)
@@ -94,6 +96,7 @@ func Handler(reg *Registry, scheduler Scheduler, invalidLease error) http.Handle
 				w.WriteHeader(400)
 				return
 			}
+			offer.WarmReady = r.Header.Get(warmReadyHeader) == "1"
 			if !reg.observeOffer(device, offer, false) {
 				w.WriteHeader(http.StatusNoContent)
 				return
@@ -207,6 +210,9 @@ func (c *Client) post(ctx context.Context, path string, payload, out any) (bool,
 		return false, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	if offer, ok := payload.(protocol.Offer); ok && offer.WarmReady && path == "/v1/claim" {
+		req.Header.Set(warmReadyHeader, "1")
+	}
 	if c.token != "" {
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
@@ -246,11 +252,15 @@ func (c *Client) Claim(ctx context.Context, cpus, memoryMiB int, arch string) (*
 // Only fall back on an explicit schema rejection from an older Coordinator.
 // Never retry a timed out claim: the server may have issued a registration.
 func (c *Client) ClaimWithSlots(ctx context.Context, cpus, memoryMiB int, arch string, slots int) (*protocol.Lease, error) {
+	return c.ClaimOffer(ctx, protocol.Offer{CPUs: cpus, MemoryMiB: memoryMiB, Arch: arch, MaxRunners: max(slots, 1), Docker: true})
+}
+
+func (c *Client) ClaimOffer(ctx context.Context, offer protocol.Offer) (*protocol.Lease, error) {
 	var l protocol.Lease
-	ok, err := c.post(ctx, "/v1/claim", protocol.Offer{CPUs: cpus, MemoryMiB: memoryMiB, Arch: arch, MaxRunners: max(slots, 1), Docker: true}, &l)
+	ok, err := c.post(ctx, "/v1/claim", offer, &l)
 	var rejected responseError
 	if errors.As(err, &rejected) && rejected.code == http.StatusBadRequest {
-		return c.Claim(ctx, cpus, memoryMiB, arch)
+		return c.Claim(ctx, offer.CPUs, offer.MemoryMiB, offer.Arch)
 	}
 	if !ok || err != nil {
 		return nil, err

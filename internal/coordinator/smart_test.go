@@ -482,6 +482,140 @@ func TestSmartRerunSameActorRechecksOncePerPhase(t *testing.T) {
 	}
 }
 
+func TestSmartShortGrantChecksReadyBeforePreparing(t *testing.T) {
+	for _, mode := range []string{"ready", "offline", "restarted", "long grant nearly over"} {
+		t.Run(mode, func(t *testing.T) {
+			s := setupSmart(t)
+			normal := mode == "long grant nearly over"
+			if !normal {
+				s.job.Name = "route / sparemill-route-v1-unit-2-15"
+			}
+			if s.claim("host", "arm64") == nil {
+				t.Fatal("no lease")
+			}
+			if normal {
+				s.now = s.now.Add(109 * time.Second)
+			}
+			if mode == "restarted" {
+				s.restart()
+			}
+			var order []string
+			s.c.api.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+				if strings.HasSuffix(r.URL.Path, "/actions/runners/1") {
+					order = append(order, "probe")
+				} else if r.Method == http.MethodPost {
+					order = append(order, "post")
+				}
+				return s.handle(r)
+			})
+			s.online = mode != "offline"
+			s.c.pollSmart(context.Background(), 0)
+			if len(order) == 0 || !normal && order[0] != "probe" {
+				t.Fatalf("first short check blocked by advisory: %v", order)
+			}
+			want := []string{s.labels[0]}
+			if !s.online || normal {
+				want = append([]string{"preparing"}, want...)
+			}
+			s.online = true
+			s.c.pollSmart(context.Background(), 0)
+			s.c.pollSmart(context.Background(), 0)
+			if !slices.Equal(want, s.signals) {
+				t.Fatalf("signals %v, want %v", s.signals, want)
+			}
+		})
+	}
+}
+
+func TestSmartShortGrantGuards(t *testing.T) {
+	for _, mode := range []string{"busy", "unknown", "wrong label", "closed", "expired", "late", "backoff"} {
+		t.Run(mode, func(t *testing.T) {
+			s := setupSmart(t)
+			s.job.Name = "route / sparemill-route-v1-unit-2-15"
+			if s.claim("host", "arm64") == nil {
+				t.Fatal("no lease")
+			}
+			s.online = true
+			switch mode {
+			case "busy":
+				s.busy = true
+			case "unknown":
+				s.missingBusy = true
+			case "wrong label":
+				s.badLabel = true
+			case "closed":
+				s.job.Status = "completed"
+			case "expired":
+				s.now = s.now.Add(15 * time.Second)
+			case "late":
+				s.lateProbe = true
+			case "backoff":
+				s.c.api.retryAfter = time.Now().Add(time.Minute)
+			}
+			var requests int
+			s.c.api.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+				requests++
+				return s.handle(r)
+			})
+			s.c.pollSmart(context.Background(), 0)
+			if len(s.signals) != 0 || ((mode == "backoff" || mode == "expired") && requests > 0) {
+				t.Fatal(mode, s.signals, requests)
+			}
+			if mode == "closed" {
+				before := requests
+				s.c.pollSmart(context.Background(), 0)
+				if requests != before {
+					t.Fatal("closed grant probed again")
+				}
+			}
+		})
+	}
+}
+
+func TestSmartShortExtraTicksRequireFreshHandoff(t *testing.T) {
+	for _, short := range []bool{true, false} {
+		s := setupSmart(t)
+		if short {
+			s.job.Name = "route / sparemill-route-v1-unit-2-15"
+		}
+		l := s.claim("host", "arm64")
+		if l == nil {
+			t.Fatal("no lease")
+		}
+		reads := 0
+		s.c.api.client.Transport = transport(func(r *http.Request) (*http.Response, error) {
+			if strings.HasSuffix(r.URL.Path, "/actions/runners/1") {
+				reads++
+			}
+			return s.handle(r)
+		})
+		receipt := deviceapi.LeaseEvidence{LeaseID: l.ID, DeviceID: "host", RunnerID: l.RunnerID,
+			ClaimedAt: s.now, RunnerStartingAt: s.now.Add(time.Second)}
+		poll := func(ev deviceapi.LeaseEvidence) {
+			s.c.pollRecentStarts(context.Background(), func(id string) (deviceapi.LeaseEvidence, bool) {
+				return ev, id == l.ID
+			}, true)
+		}
+		s.now = receipt.RunnerStartingAt.Add(time.Second)
+		mismatch := receipt
+		mismatch.RunnerID++
+		poll(mismatch)
+		mismatch = receipt
+		mismatch.RunnerInterruptedAt = s.now
+		poll(mismatch)
+		if reads != 0 {
+			t.Fatal("unverified handoff was accelerated")
+		}
+		for age := 0; age < 9; age++ {
+			s.now = receipt.RunnerStartingAt.Add(time.Duration(age) * time.Second)
+			poll(receipt)
+		}
+		if short && (reads != 3 || !slices.Equal(s.signals, []string{"preparing"})) || !short && reads != 0 {
+			t.Fatal(short, reads, s.signals)
+		}
+	}
+}
+
 func TestSmartFastProbeNeedsFreshMatchingEvidenceAndGitHub(t *testing.T) {
 	s := setupSmart(t)
 	l := s.claim("host", "arm64")
@@ -491,7 +625,7 @@ func TestSmartFastProbeNeedsFreshMatchingEvidenceAndGitHub(t *testing.T) {
 	s.online = true
 	e := deviceapi.LeaseEvidence{LeaseID: l.ID, RunnerID: l.RunnerID, DeviceID: "host", ClaimedAt: s.now.Add(-4 * time.Second), RunnerStartingAt: s.now.Add(-3 * time.Second)}
 	probe := func(ev deviceapi.LeaseEvidence) {
-		s.c.pollRecentStarts(context.Background(), func(id string) (deviceapi.LeaseEvidence, bool) { return ev, id == l.ID })
+		s.c.pollRecentStarts(context.Background(), func(id string) (deviceapi.LeaseEvidence, bool) { return ev, id == l.ID }, false)
 	}
 	for _, mutate := range []func(*deviceapi.LeaseEvidence){
 		func(v *deviceapi.LeaseEvidence) { v.RunnerID++ },

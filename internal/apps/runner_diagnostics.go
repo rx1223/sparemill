@@ -12,26 +12,28 @@ import (
 // The copy button and CLI use this explicit allowlist. Device names, addresses,
 // invitations, credentials, error text and subprocess output stay out of reports.
 type runnerDiagnostics struct {
-	Version          string `json:"version"`
-	OS               string `json:"os"`
-	Arch             string `json:"arch"`
-	Paired           bool   `json:"paired"`
-	PairingResult    string `json:"pairing_result"`
-	PairingIssue     string `json:"pairing_issue,omitempty"`
-	CoordinatorState string `json:"coordinator_state"`
-	ConnectionIssue  string `json:"connection_issue,omitempty"`
-	LastHeartbeat    string `json:"last_heartbeat,omitempty"`
-	MultipassState   string `json:"multipass_state"`
-	State            string `json:"state"`
-	Activity         string `json:"activity"`
-	OnlyOnAC         bool   `json:"only_on_ac"`
-	CapacityKnown    bool   `json:"capacity_known"`
-	ShareableCPU     int    `json:"shareable_cpu"`
-	ShareableMiB     int    `json:"shareable_memory_mib"`
+	Health           runnerHealth `json:"health"`
+	Version          string       `json:"version"`
+	OS               string       `json:"os"`
+	Arch             string       `json:"arch"`
+	Paired           bool         `json:"paired"`
+	PairingResult    string       `json:"pairing_result"`
+	PairingIssue     string       `json:"pairing_issue,omitempty"`
+	CoordinatorState string       `json:"coordinator_state"`
+	ConnectionIssue  string       `json:"connection_issue,omitempty"`
+	LastHeartbeat    string       `json:"last_heartbeat,omitempty"`
+	MultipassState   string       `json:"multipass_state"`
+	State            string       `json:"state"`
+	Activity         string       `json:"activity"`
+	OnlyOnAC         bool         `json:"only_on_ac"`
+	CapacityKnown    bool         `json:"capacity_known"`
+	ShareableCPU     int          `json:"shareable_cpu"`
+	ShareableMiB     int          `json:"shareable_memory_mib"`
 }
 
 func (s runnerSnapshot) diagnostics() runnerDiagnostics {
 	return runnerDiagnostics{
+		Health:  s.Health,
 		Version: localui.Version, OS: runtime.GOOS, Arch: runtime.GOARCH,
 		Paired: s.Paired, PairingResult: s.PairingResult, PairingIssue: s.PairingIssue, MultipassState: s.MultipassState,
 		ConnectionIssue:  s.ConnectionIssue,

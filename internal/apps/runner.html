@@ -4,7 +4,7 @@
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 {{if .Confirmation}}<p class="notice" role="status">{{.Confirmation}}</p>{{end}}
 
-{{if .Paired}}
+{{if or .Paired .Retry (eq .Phase "recover")}}
 <section class="card" id="sharing-state" data-phase="{{.Phase}}" data-repair="{{.ShowRepair}}" data-primary="{{range .Connections}}{{if .Selected}}{{.ID}}{{end}}{{end}}">
   <div id="local-activity">
     <div class="row"><h2>共享状态</h2><span class="pill">{{.State}}</span></div>
@@ -29,6 +29,12 @@
     </div>
     {{end}}
     {{if .Message}}<p role="status">{{.Message}}</p>{{end}}
+    {{with .Health}}
+    {{if .RetryAt}}<p class="notice">将自动重试回收 <strong>{{.RetryNumber}} / {{.RetryLimit}}</strong> · <time datetime="{{.RetryAt.Format "2006-01-02T15:04:05Z07:00"}}">{{.RetryAt.Local.Format "15:04:05"}}</time></p>{{end}}
+    {{if .Denied}}<p class="notice"><strong>{{.Denied}}</strong> 个团队拒绝访问，请与管理员确认配对。</p>{{end}}
+    {{if .Unreachable}}<p class="notice"><strong>{{.Unreachable}}</strong> 个团队暂时无法连接，正在自动重试。</p>{{end}}
+    {{if .DiskBlocked}}<p class="notice">请检查虚拟机存储卷和可用空间，Runner 会自动复查。</p>{{end}}
+    {{end}}
   </div>
   <p id="activity-unavailable" class="muted" role="status" hidden>暂时无法读取本机运行状态，正在重试。</p>
   {{if .ResumeLabel}}<p role="status">计划于本机时间 <strong>{{.ResumeLabel}}</strong> 恢复接新任务。如当前任务仍在收尾，将在收尾后恢复。</p>{{end}}

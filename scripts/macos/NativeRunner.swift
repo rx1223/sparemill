@@ -91,6 +91,32 @@ fileprivate struct RunnerSharingActions {
     }
 }
 
+// Service-generated counts exclude paused teams and never contain job metadata.
+fileprivate struct RunnerHealth {
+    let unreachable: Int
+    let denied: Int
+    let diskBlocked: Bool
+    let cleanup: String
+    let retryAt: Date?
+    let attempt: Int
+    let limit: Int
+
+    init(_ snapshot: [String: Any]) {
+        let data = snapshot["health"] as? [String: Any] ?? [:]
+        unreachable = data["unreachable"] as? Int ?? 0
+        denied = data["denied"] as? Int ?? 0
+        diskBlocked = data["disk_blocked"] as? Bool == true
+        cleanup = data["cleanup"] as? String ?? ""
+        attempt = data["retry_number"] as? Int ?? 0
+        limit = data["retry_limit"] as? Int ?? 0
+        retryAt = cleanup == "scheduled" && attempt > 0 && attempt <= limit
+            ? RunnerDate.parse(data["retry_at"] as? String ?? "") : nil
+    }
+
+    var connectionIssue: Bool { unreachable > 0 || denied > 0 }
+    var needsAttention: Bool { connectionIssue || diskBlocked || !cleanup.isEmpty }
+}
+
 struct NativeRunnerView: View {
     @ObservedObject var model: NativePanelModel
     let section: NativeSection
@@ -115,6 +141,7 @@ struct NativeRunnerView: View {
         model.disconnected ? nil : LocalRunnerActivity(model.status["local_activity"])
     }
     private var state: String { string("state") }
+    private var health: RunnerHealth { RunnerHealth(model.status) }
     private var needsInvitation: Bool { string("coordinator_state") == "access_denied" }
     private var actions: RunnerSharingActions { RunnerSharingActions(model.status, hasEnabledTeam: !enabled.isEmpty) }
     private var resuming: Bool { actions.resuming }
@@ -142,7 +169,7 @@ struct NativeRunnerView: View {
                 Form {
                     if section == .connection {
                         connection
-                    } else if paired || flag("can_recover") {
+                    } else if paired || flag("can_recover") || state == "recovering" {
                         sharing
                         RunnerCapacitySection(model: model)
                     } else {
@@ -246,6 +273,8 @@ struct NativeRunnerView: View {
 
     private var statusPresentation: (String, String, Color) {
         if model.disconnected { return (t("Reconnecting…", "正在重新连接…"), "arrow.triangle.2.circlepath", .secondary) }
+        if state == "recovering" { return (t("Checking VM cleanup", "正在检查虚拟机回收状态"), "arrow.triangle.2.circlepath", .accentColor) }
+        if health.retryAt != nil { return (t("Waiting to retry cleanup", "等待自动重试回收"), "clock.arrow.circlepath", .orange) }
         if resuming {
             return (t("Waiting to resume sharing", "等待恢复共享"), "clock.arrow.circlepath", .orange)
         }
@@ -337,11 +366,7 @@ struct NativeRunnerView: View {
                     } label: { Label(local.limit > 1 ? t("Total VM allocation", "虚拟机分配总量") : t("Allocated to VM", "已分配给虚拟机"), systemImage: "cpu") }
                 }
             }
-            if runtimeBlocked && state == "paused" {
-                Button { model.navigate(.connection) } label: {
-                    Label(t("Check Multipass setup…", "检查 Multipass 设置…"), systemImage: "exclamationmark.triangle")
-                }
-            }
+            if !model.disconnected { healthActions }
             if !resuming && !model.disconnected && !offline && localActivity?.started == nil &&
                 !["waiting_for_job", "waiting_for_connection"].contains(activity) && !string("message").isEmpty {
                 Text(string("message")).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
@@ -355,7 +380,7 @@ struct NativeRunnerView: View {
             }
             loginHint
         }
-        if model.connections.count > 1 || enabled.isEmpty || offline || needsInvitation {
+        if paired && (model.connections.count > 1 || enabled.isEmpty || offline || needsInvitation || health.connectionIssue) {
             Section(t("Team connections", "团队连接")) {
                 let connections = model.connections
                 let enabled = connections.filter { !$0.paused && !$0.draining }.count
@@ -363,22 +388,62 @@ struct NativeRunnerView: View {
                 if let primary {
                     LabeledContent(t("Primary Coordinator", "主连接管理端"), value: primary.name)
                 }
-                if needsInvitation {
+                if health.denied > 0 {
+                    Label(t("Access denied · \(health.denied). Ask your administrator for a fresh invitation to repair each affected team.",
+                            "有 \(health.denied) 个团队拒绝访问。请向管理员索取对应团队的新邀请，单独重新配对。"),
+                          systemImage: "lock.trianglebadge.exclamationmark").foregroundStyle(.orange)
+                } else if needsInvitation && primary?.paused != true {
                     Label(t("The primary Coordinator needs a new invitation.", "主连接需要新邀请。"), systemImage: "exclamationmark.triangle")
                         .foregroundStyle(.orange)
                 }
+                if health.unreachable > 0 {
+                    Label(t("Unreachable · \(health.unreachable). Runner checks again automatically.",
+                            "有 \(health.unreachable) 个团队暂时无法连接。共享端会自动重试。"),
+                          systemImage: "network.slash").foregroundStyle(.orange)
+                }
                 HStack {
                     Button(t("Manage connections…", "管理连接…")) { model.navigate(.connection) }
-                    if offline { checkConnections }
+                    if offline || health.unreachable > 0 { checkConnections }
                 }
             }
         }
     }
 
+    @ViewBuilder private var healthActions: some View {
+        let current = health
+        if let next = current.retryAt {
+            LabeledContent {
+                TimelineView(.periodic(from: Date(), by: 1)) { context in
+                    let seconds = max(0, Int(ceil(next.timeIntervalSince(context.date))))
+                    Text(seconds == 0 ? t("Retrying…", "正在重试…") : t("In \(seconds) s", "\(seconds) 秒后"))
+                        .monospacedDigit()
+                }
+            } label: {
+                Label(t("Automatic cleanup retry \(current.attempt) of \(current.limit)",
+                        "自动重试回收 · 第 \(current.attempt) 次，共 \(current.limit) 次"), systemImage: "arrow.clockwise")
+            }
+        } else if current.cleanup == "manual" {
+            Text(t("Automatic cleanup has stopped. Check Multipass and retry cleanup before sharing.",
+                   "自动回收暂已停止。请检查 Multipass，重试回收成功后再共享。"))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+        if (runtimeBlocked && state == "paused") || flag("can_recover") {
+            Button { model.navigate(.connection) } label: {
+                Label(t("Check Multipass setup…", "检查 Multipass 设置…"), systemImage: "wrench.and.screwdriver")
+            }
+        }
+        // The capacity panel already explains storage when sharing is on.
+        if current.diskBlocked && flag("smart_sharing") && model.status["sharing"] == nil {
+            Label(t("Check free space on the Multipass volume before starting a VM.",
+                    "虚拟机存储空间不足，请先检查 Multipass 存储卷。"), systemImage: "internaldrive")
+                .foregroundStyle(.orange)
+        }
+    }
+
     private var pendingResume: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if flag("can_recover") {
-                Text(t("Retry VM cleanup in Overview before sharing can resume.", "请先在概览中重试回收虚拟机，之后才能恢复共享。"))
+            if flag("can_recover") || state == "recovering" {
+                Text(t("Sharing will wait for VM cleanup.", "共享会等到虚拟机回收完成后再恢复。"))
             } else if let retryAt = RunnerDate.parse(string("resume_retry_at")) {
                 TimelineView(.periodic(from: Date(), by: 1)) { context in
                     let seconds = max(0, Int(ceil(retryAt.timeIntervalSince(context.date))))
@@ -687,7 +752,21 @@ struct NativeRunnerView: View {
 
     @ViewBuilder private var diagnostics: some View {
         if let report = model.datasets["diagnostics"], !report.isEmpty {
-            Section {
+            Section(t("Runner health", "共享端健康检查")) {
+                if !model.disconnected && model.status["health"] != nil {
+                    if health.diskBlocked || !health.cleanup.isEmpty {
+                        Button { model.navigate(.overview) } label: {
+                            Label(health.cleanup.isEmpty ? t("Check VM storage…", "检查虚拟机存储…") : t("Review VM cleanup…", "查看虚拟机回收…"),
+                                  systemImage: "exclamationmark.triangle")
+                        }
+                    } else if health.needsAttention || runtimeBlocked {
+                        Text(t("Check the affected connections or Multipass above.", "请检查上方的异常连接或 Multipass 状态。"))
+                            .foregroundStyle(.secondary)
+                    } else if paired && !enabled.isEmpty && enabled.allSatisfy({ $0.record["coordinator_state"] as? String == "connected" }) {
+                        Label(t("All enabled teams are connected.", "所有已启用团队均已连接。"), systemImage: "checkmark.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                }
                 Button {
                     if let data = try? JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys]),
                        let text = String(data: data, encoding: .utf8) {

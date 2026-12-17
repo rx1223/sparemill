@@ -24,13 +24,14 @@ type installationTokenSource interface {
 }
 
 type githubAPI struct {
-	base       string
-	token      string
-	app        installationTokenSource
-	appErr     error
-	client     *http.Client
-	mu         sync.Mutex
-	retryAfter time.Time
+	base          string
+	token         string
+	app           installationTokenSource
+	appErr        error
+	client        *http.Client
+	mu            sync.Mutex
+	retryAfter    time.Time
+	optionalReset time.Time // reserve the last requests for live work
 }
 
 func (a AppInstallation) credentials(dir string) (githubapp.Credentials, error) {
@@ -137,6 +138,13 @@ func (g *githubAPI) setupCheckError(err error, resource, guidance string) error 
 
 var errRateLimited = errors.New("GitHub rate limit")
 
+func (g *githubAPI) deferOptionalReads() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	now := time.Now()
+	return now.Before(g.optionalReset) || now.Before(g.retryAfter)
+}
+
 func (g *githubAPI) request(ctx context.Context, method, path string, input, output any) error {
 	return g.attempt(ctx, method, path, input, output, true)
 }
@@ -176,6 +184,10 @@ func (g *githubAPI) attempt(ctx context.Context, method, path string, input, out
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/vnd.github+json")
 	req.Header.Set("X-GitHub-Api-Version", "2022-11-28")
+	page, _ := output.(*runListPage)
+	if page != nil && page.ifNoneMatch != "" {
+		req.Header.Set("If-None-Match", page.ifNoneMatch)
+	}
 	if input != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -194,6 +206,13 @@ func (g *githubAPI) attempt(ctx context.Context, method, path string, input, out
 	}
 	defer resp.Body.Close()
 	limited := resp.StatusCode == 429 || resp.Header.Get("X-RateLimit-Remaining") == "0"
+	if remaining, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && remaining < 100 {
+		if reset, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			g.mu.Lock()
+			g.optionalReset = time.Unix(reset, 0).Add(time.Second)
+			g.mu.Unlock()
+		}
+	}
 	if resp.StatusCode == 403 && !limited {
 		// An ordinary permission error (e.g. a read-only token attempting a
 		// dispatch) must not disable permitted reads of the workflow queue.
@@ -218,6 +237,9 @@ func (g *githubAPI) attempt(ctx context.Context, method, path string, input, out
 		}
 		g.mu.Unlock()
 	}
+	if page != nil && page.ifNoneMatch != "" && resp.StatusCode == http.StatusNotModified {
+		return nil
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if limited && (resp.StatusCode == 403 || resp.StatusCode == 429) {
 			return fmt.Errorf("%w: %w", errRateLimited, apiStatus(resp.StatusCode))
@@ -226,6 +248,9 @@ func (g *githubAPI) attempt(ctx context.Context, method, path string, input, out
 	}
 	if output == nil {
 		return nil
+	}
+	if page != nil {
+		page.etag = resp.Header.Get("ETag")
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(output)
 }
@@ -293,13 +318,16 @@ var queueRunStatuses = [...]string{"queued", "in_progress"}
 // A sweep can span many claims. Only one bounded batch owns its cursor at a
 // time. Keep the REST page and deduplication state when the caller goes away.
 type queueCursor struct {
-	status   int
-	page     int
-	runs     []workflowRun
-	seenRuns map[int64]bool
-	blocked  map[string]bool // pools with an observed ineligible job in this sweep
-	jobPage  int
-	seenJobs map[int64]bool
+	runningTag    string
+	runningIDs    map[int64]bool
+	queuedShortID int64
+	status        int
+	page          int
+	runs          []workflowRun
+	seenRuns      map[int64]bool
+	blocked       map[string]bool // pools with an observed ineligible job in this sweep
+	jobPage       int
+	seenJobs      map[int64]bool
 }
 
 func newQueueCursor() *queueCursor {
@@ -356,6 +384,14 @@ func (s *queueCursor) step(ctx context.Context, c *Coordinator, branch, arch str
 			}
 			if reason == "" && c.settings.SmartFallback {
 				c.addSmartRoutes(ctx, run, jobs, arch, d)
+				// A run can be in progress before its hosted route starts.
+				// Keep only one queued short marker as a cache hint, never a permit.
+				for _, j := range jobs {
+					if j.ID > s.queuedShortID && j.RunID == run.ID && j.Status == "queued" && j.Conclusion == "" &&
+						len(j.Labels) == 1 && j.Labels[0] == "ubuntu-latest" && strings.HasSuffix(j.Name, "-15") && routeName.MatchString(j.Name) {
+						s.queuedShortID = j.ID
+					}
+				}
 			}
 			c.observeJobPage(run, jobs, arch, reason, source, s.seenJobs, d)
 			if len(jobs) == 100 {
@@ -367,10 +403,7 @@ func (s *queueCursor) step(ctx context.Context, c *Coordinator, branch, arch str
 		return nil
 	}
 
-	var result struct {
-		TotalCount int           `json:"total_count"`
-		Runs       []workflowRun `json:"workflow_runs"`
-	}
+	var result runListPage
 	status := queueRunStatuses[s.status]
 	path := fmt.Sprintf("/actions/runs?status=%s&per_page=100&page=%d", status, s.page)
 	if err := c.api.request(ctx, "GET", path, nil, &result); err != nil {
@@ -386,6 +419,13 @@ func (s *queueCursor) step(ctx context.Context, c *Coordinator, branch, arch str
 		return nil
 	}
 	d.observed = true
+	if status == "in_progress" && s.page == 1 && c.settings.SmartFallback {
+		s.runningTag = result.etag
+		s.runningIDs = make(map[int64]bool, len(result.Runs))
+		for _, run := range result.Runs {
+			s.runningIDs[run.ID] = true
+		}
+	}
 	for _, run := range result.Runs {
 		if run.ID <= 0 || s.seenRuns[run.ID] {
 			continue
@@ -416,19 +456,20 @@ func (s *queueCursor) step(ctx context.Context, c *Coordinator, branch, arch str
 // GitHub's created_at is job creation time. Dependencies and approvals can
 // make it earlier than the moment this job became eligible for a runner.
 type githubWorkflowJob struct {
-	ID          int64
-	RunID       int64     `json:"run_id"`
-	Attempt     int64     `json:"run_attempt"`
-	Workflow    string    `json:"workflow_name"`
-	StartedAt   time.Time `json:"started_at"`
-	CompletedAt time.Time `json:"completed_at"`
-	Name        string
-	Status      string
-	Conclusion  string
-	RunnerName  string `json:"runner_name"`
-	RunnerID    int64  `json:"runner_id"`
-	Labels      []string
-	CreatedAt   time.Time `json:"created_at"`
+	ID              int64
+	RunID           int64     `json:"run_id"`
+	Attempt         int64     `json:"run_attempt"`
+	Workflow        string    `json:"workflow_name"`
+	StartedAt       time.Time `json:"started_at"`
+	CompletedAt     time.Time `json:"completed_at"`
+	Name            string
+	Status          string
+	Conclusion      string
+	RunnerName      string `json:"runner_name"`
+	RunnerGroupName string `json:"runner_group_name,omitempty"`
+	RunnerID        int64  `json:"runner_id"`
+	Labels          []string
+	CreatedAt       time.Time `json:"created_at"`
 }
 
 func (c *Coordinator) jobPage(ctx context.Context, runID int64, page int) ([]githubWorkflowJob, error) {
@@ -474,6 +515,7 @@ func (c *Coordinator) queueJob(run workflowRun, job githubWorkflowJob, defaultAr
 }
 
 func (c *Coordinator) observeJobPage(run workflowRun, jobs []githubWorkflowJob, arch, reason string, source *workflowRun, seenJobs map[int64]bool, d *demand) {
+	c.comparisons.offer(run, jobs)
 	for _, job := range jobs {
 		if job.ID > 0 {
 			if seenJobs[job.ID] {

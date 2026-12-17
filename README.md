@@ -5,7 +5,7 @@
 **Run GitHub Actions on the spare capacity of your team’s work computers.** Employees choose how much CPU and memory to share and when to pause. A self-hosted **Coordinator** assigns jobs from trusted private repositories to paired devices. Each **Runner** creates a fresh Ubuntu 24.04 VM per job and deletes it along with its disk afterward.
 
 > [!NOTE]
-> **[SpareMill v0.24.0](https://github.com/rx1223/sparemill/releases/tag/v0.24.0)** simplifies both Mac apps. Repair one team’s pairing, see how many jobs a device is handling before revoking access, and choose when to install [updates](#mac-app-updates).
+> **[SpareMill v0.25.0](https://github.com/rx1223/sparemill/releases/tag/v0.25.0)** compares local and GitHub Hosted costs and timings, flags device health issues and offers shorter routing windows for warm pools.
 
 ## Mac quick start
 
@@ -53,11 +53,11 @@ jobs:
 
 | I want to… | macOS | Linux |
 | --- | --- | --- |
-| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-runner-linux-x64.tar.gz) |
-| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.24.0/sparemill-coordinator-linux-x64.tar.gz) |
+| [Share my computer](#share-a-computer) with a team invitation | [Runner installer · .pkg](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-runner-macos-universal.pkg) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-runner-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-runner-linux-x64.tar.gz) |
+| [Connect a repository and invite devices](#set-up-the-coordinator) from an always-on host | [Coordinator app · .zip](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-coordinator-macos-universal.zip) | [ARM64](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-coordinator-linux-arm64.tar.gz) · [x64](https://github.com/rx1223/sparemill/releases/download/v0.25.0/sparemill-coordinator-linux-x64.tar.gz) |
 
 > [!IMPORTANT]
-> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.24.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
+> The Mac apps and installer lack Apple Developer ID signatures and notarization. macOS may block downloaded copies. Follow your organization’s installation policy and verify the [SHA-256 checksums](https://github.com/rx1223/sparemill/releases/download/v0.25.0/SHA256SUMS.txt). SpareMill signs the Mac update feeds and archives separately with Ed25519.
 
 On macOS 14 or later, run the Runner installer or unzip Coordinator and move the app to Applications. Open **SpareMill Runner** or **SpareMill Coordinator** from Applications. When macOS uses Simplified Chinese, Finder shows **余力共享端** and **余力管理端**, respectively. Reopen either app from the menu bar.
 
@@ -320,7 +320,7 @@ jobs:
     permissions:
       actions: read
       statuses: read
-    uses: rx1223/sparemill/.github/workflows/route.yml@5e0889f64e1aeab15ca0c387706ca11bb6e3c8dc
+    uses: rx1223/sparemill/.github/workflows/route.yml@a071bd27a8da936687f973283ee004f6830c25c0
   test:
     needs: route
     runs-on: ${{ needs.route.result == 'success' && needs.route.outputs.attempt == github.run_attempt && needs.route.outputs.runner || 'ubuntu-latest' }}
@@ -333,9 +333,10 @@ For **eight parallel shards**, add `with: { slots: 8 }` to `route`, retain the m
 runs-on: ${{ needs.route.result == 'success' && needs.route.outputs.attempt == github.run_attempt && fromJSON(needs.route.outputs.runners || '[]')[strategy.job-index] || 'ubuntu-latest' }}
 ```
 
-- Use one route per job or parallel matrix. Set a distinct `key` for each route (1–16 lowercase letters or digits). Set `slots` to the matrix size (1–16) and tune `wait-seconds` (15–300).
+- Use one route per job or parallel matrix. Set a distinct `key` for each route (1–16 lowercase letters or digits). Set `slots` to the matrix size (1–16) and tune `wait-seconds` (10–300).
+- **Short windows (10–14 seconds).** For eight shards and a warm pool, try `with: { slots: 8, wait-seconds: 11 }`. The 11 seconds start when the route job starts and include up to 1.8 seconds to collect more ready runners. GitHub queuing and teardown take additional time. Cold starts may send every shard to Hosted. The job name still shows the 15-second minimum reservation accepted by older Coordinators.
 - **Upgrading an existing workflow?** Replace both `uses` and `runs-on` as shown above. Remove any `hosted-only` rule based on `github.run_attempt` if you want new local runners on a full rerun. Keep intentional hosted-only policies. Updating the apps leaves workflows unchanged.
-- After the first runner is ready, the route waits up to 10 seconds for more runners within the original `wait-seconds` limit. A single job starts immediately, as does a matrix with all slots ready. Each ready runner takes one shard. GitHub hosts the rest. Before the first runner is confirmed, the route retries temporary GitHub read failures up to twice.
+- For windows of 15 seconds or longer, the route waits up to 10 seconds after the first runner is ready for more runners within the original `wait-seconds` limit. A single job starts immediately, as does a matrix with all slots ready. Each ready runner takes one shard. GitHub hosts the rest. Before the first runner is confirmed, the route retries temporary GitHub read failures up to twice.
 - **Re-run all jobs** requests fresh runners with new one-time labels. Coordinator checks write access for both the original actor and the person starting the rerun. Coordinator v0.20.0 and earlier can still serve the first attempt. On a full rerun they leave the new request unanswered, so GitHub takes over after the wait. Rerunning only a shard without its route uses `ubuntu-latest` immediately.
 - The decision happens **before** GitHub queues the test. A late VM cannot start a second copy. A runner lost after handoff cannot be replaced by this route. Avoid approval gates, concurrency delays or `max-parallel` limits after routing because idle runners expire.
 - To return to local-only CI, remove `route` and its dependency, then restore `runs-on: sparemill`. Disabling only the Coordinator switch leaves routed workflows using GitHub.
@@ -372,6 +373,17 @@ Coordinator samples the selected pool every 15 seconds. After two checks without
 - **Job history** estimates the [standard hosted Linux price](https://docs.github.com/en/billing/reference/actions-runner-pricing) for the last 30 days of verified local execution, rounding up each job to whole minutes. The history holds up to 1,024 jobs. Actual savings depend on included minutes, runtime differences, local costs and cloud use. After three successful samples for the same workflow, job name and architecture, the panel estimates remaining time from the median. Compare the longest median wait, VM preparation and runtime separately. Waiting can overlap setup. A pass on retry alone cannot identify the cause.
 
 The CLI exposes these features through `cache --json`, `jobs --json`, `configure --hosted-fallback=true --docker=true` and `reserve --max-runners 2`. Include your usual repository and resource arguments. The two switches are independent and off by default.
+
+### Compare the pool with GitHub Hosted (v0.25.0)
+
+In Coordinator, select a repository and open **Dashboard → Cost and performance**. The browser panel shows the same comparison in **Job history**. The CLI includes it under `dashboard` in `jobs --json`.
+
+- **Capacity and activity.** Check today's completions, online devices, current VM allocations and available offers. Shared limits appear when all online devices report them. Local share counts completed jobs in the same workflow and job family, including sibling shards. It excludes route jobs and counts carried-forward results once.
+- **Cost.** Compare the last 30 days or just runs with a recognized SpareMill route. Each successful local job replaces the median estimated price of a successful standard Ubuntu job with the same workflow name, job name and shard. GitHub rounds each job up to whole minutes. The estimate deducts observed route costs once. The separate hosted total includes fallbacks and reruns. Allowances, discounts, electricity and hardware costs can change the actual savings.
+- **Speed.** Inspect P50 and P95, sample counts and the comparison weighted by the local mix of jobs. Job times exclude earlier route jobs. Creation to start can overlap VM preparation. Preparation and deletion require local receipts. Missing timings remain blank.
+- **Health.** Follow alerts for offline devices, disk pressure, permissions and missing deletion receipts. Runner checks again after connectivity returns. It retries eligible cleanup up to three times while idle, checking ownership under the host lock. It leaves uncertain or executing VMs alone. Reconnect revoked accounts manually.
+
+Hosted history uses the existing Actions read permission. Backfill runs in batches for workflows with verified local executions. Coverage is limited to 1,024 verified local jobs and 4,096 hosted samples per repository, with up to 1,000 completed runs and 1,000 jobs per run scanned. A partial history can change the estimate. Hosted samples never authorize a local retry.
 
 ### Retry a job when a Runner goes offline
 
@@ -572,7 +584,7 @@ go build -o dist/sparemill-runner ./cmd/runner
 
 On macOS, run [`scripts/macos/test-native.sh`](scripts/macos/test-native.sh) to check invitation handling, settings conflicts, repository switching and restart decisions. The checks use sample data and leave installed apps alone.
 
-Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.24.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.24.0).
+Run `./dist/sparemill-coordinator` and [connect your repository](#set-up-the-coordinator). Follow the smoke test steps above to validate your own device. For the published downloads, see the [v0.25.0 release notes](https://github.com/rx1223/sparemill/releases/tag/v0.25.0).
 
 Both binaries support `--version`, `--no-browser` and `--data-dir`. Use `--no-browser` to start the service without opening a panel. For a headless Coordinator, forward its local management port 8786 over SSH and open the local session URL printed by the app in the administrator's browser. Keep that URL private. State is stored in `~/Library/Application Support/Local CI/` on macOS and `$XDG_CONFIG_HOME/Local CI/` on Linux (default `~/.config/Local CI/`). Only the current account can read and write configuration files. Each device stores its own credential and the administrator's GitHub token stays on Coordinator. Use company-managed accounts and encrypted disks for a production pilot.
 

@@ -350,6 +350,10 @@ private struct CoordinatorOverview: View {
 
     var body: some View {
         Form {
+            if configured, let data = model.datasets["jobs"]?["dashboard"] as? Record,
+               DashboardSummary(data: data).visible {
+                RepositoryDashboard(model: model, data: data, paused: paused)
+            }
             Section(model.t("Repository", "仓库")) {
                 if configured {
                     LabeledContent(model.t("Connected repository", "已连接仓库")) {
@@ -565,12 +569,422 @@ private struct SmokeSetupSheet: View {
     }
 }
 
+// MARK: - Selected repository dashboard
+
+private extension Dictionary where Key == String, Value == Any {
+    func section(_ key: String) -> Record { self[key] as? Record ?? [:] }
+    func number(_ key: String) -> Double? { (self[key] as? NSNumber)?.doubleValue }
+    func countText(_ key: String) -> String { value(key).isEmpty ? "—" : value(key) }
+    func price(_ key: String) -> String {
+        guard let amount = number(key), amount.isFinite else { return "—" }
+        // Even-sized samples can produce half a thousandth of a dollar.
+        let scaled = abs(amount) * 1000
+        let precision = abs(scaled.rounded() - scaled) > 0.00001 ? 4 : 3
+        return (amount < 0 ? "−" : "") + String(format: "US$%.*f", precision, abs(amount))
+    }
+    func seconds(_ key: String) -> String {
+        guard let value = number(key), value >= 0, value.isFinite else { return "—" }
+        return String(format: value.rounded() == value ? "%.0f s" : "%.1f s", value)
+    }
+}
+
+private struct DashboardSummary {
+    let data: Record
+    var hasRoutedRuns: Bool { !data.section("routed").isEmpty }
+    func comparisonData(routeOnly: Bool) -> Record {
+        routeOnly && hasRoutedRuns ? data.section("routed") : data
+    }
+    var visible: Bool {
+        (data.number("local_jobs") ?? 0) > 0 || (data.section("pool").number("devices") ?? 0) > 0 ||
+            !data.rows("health").isEmpty
+    }
+    // A scan can already have retained hosted samples before its first pass finishes.
+    var hasHistory: Bool {
+        !data.value("hosted_synced_at").isEmpty || (data.number("hosted_jobs") ?? 0) > 0 ||
+            (data.number("route_jobs") ?? 0) > 0
+    }
+    var localShare: String {
+        guard let value = data.number("local_percent"), (0...100).contains(value), hasHistory else { return "—" }
+        return String(format: "%.1f%%", value)
+    }
+    func hostedCount(today: Bool = false) -> String {
+        hasHistory ? data.countText(today ? "today_hosted" : "hosted_jobs") : "—"
+    }
+
+    // Only compare like stages. The server omits unavailable timings rather
+    // than treating a missing timestamp as an instant start.
+    func delta(_ stage: String, percentile: String) -> String {
+        guard let local = data.section("local").section(stage).number(percentile),
+              let hosted = data.section("hosted").section(stage).number(percentile),
+              hosted > 0, local >= 0 else { return "—" }
+        return Self.change((local - hosted) * 100 / hosted)
+    }
+
+    static func change(_ value: Double?) -> String {
+        guard let value, value.isFinite else { return "—" }
+        return String(format: value == 0 ? "%.1f%%" : "%+.1f%%", value)
+    }
+
+    static func shared(_ pool: Record, memory: Bool) -> String {
+        let field = memory ? "memory_mib" : "cpus"
+        guard let used = pool.number("used_" + field) else { return "—" }
+        func amount(_ value: Double) -> String {
+            memory ? String(format: "%.1f", value / 1024) : String(format: "%.0f", value)
+        }
+        // The numerator includes every online device. Never compare it
+        // with a ceiling supplied by only part of the pool.
+        let ceiling = pool.number("reporting") == pool.number("online") ? pool.number("max_" + field) : nil
+        let limit = ceiling.flatMap { $0 > 0 ? amount($0) : nil } ?? "—"
+        return amount(used) + " / " + limit + (memory ? " GiB" : " vCPU")
+    }
+}
+
+private struct DashboardHealth {
+    let message: String
+    let button: String
+    let destination: NativeSection?
+
+    init(code: String, model: NativePanelModel) {
+        let t = model.t
+        switch code {
+        case "github_auth":
+            message = t("Check GitHub access", "请检查 GitHub 授权")
+            button = t("GitHub Connections…", "GitHub 连接…")
+            destination = .github
+        case "github_sync":
+            message = t("GitHub sync failed", "GitHub 同步失败")
+            button = t("Check queue", "检查队列")
+            destination = nil
+        case "hosted_sync", "history", "cleanup", "hosted_after_failure":
+            switch code {
+            case "hosted_after_failure": message = t("Hosted pass after local failure", "本地失败后在托管端通过")
+            case "cleanup": message = t("VM deletions awaiting confirmation", "虚拟机删除尚未确认")
+            case "history": message = t("Job history needs attention", "任务记录需要检查")
+            default: message = t("Hosted history sync failed", "托管记录同步失败")
+            }
+            button = t("Job history…", "任务记录…")
+            destination = .jobs
+        default:
+            switch code {
+            case "offline": message = t("Missing recent heartbeats", "设备心跳超时")
+            case "disk": message = t("Low disk space", "设备磁盘空间不足")
+            case "device_error": message = t("Runner needs attention", "共享端需要检查")
+            default: message = t("Review Runner status", "请查看共享端状态")
+            }
+            button = t("Devices…", "设备…")
+            destination = .devices
+        }
+    }
+}
+
+private struct RepositoryDashboard: View {
+    @ObservedObject var model: NativePanelModel
+    let data: Record
+    let paused: Bool
+    private var summary: DashboardSummary { DashboardSummary(data: data) }
+    private var pool: Record { data.section("pool") }
+    private var issues: [Record] { data.rows("health") }
+    private func t(_ en: String, _ zh: String) -> String { model.t(en, zh) }
+
+    private func metric(_ title: String, _ value: String, _ detail: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.callout).foregroundStyle(.secondary)
+            Text(value).font(.title2.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            Text(detail).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func counts(today: Bool) -> String {
+        let local = data.countText(today ? "today_local" : "local_jobs")
+        let cloud = summary.hostedCount(today: today)
+        return t("\(local) local · \(cloud) hosted", "本地 \(local) · 托管 \(cloud)")
+    }
+
+    var body: some View {
+        Section {
+            LabeledContent(t("Completed today", "今日已完成"), value: counts(today: true))
+            HStack(alignment: .top, spacing: 12) {
+                metric(t("Local share", "本地占比"), summary.localShare, counts(today: false))
+                let count = data.countText("comparable_local")
+                metric(t("Est. savings", "预计节省"), data.price("net_usd"),
+                       t("\(count) local jobs matched", "本地可比任务 \(count) 个"))
+                let active = model.disconnected || (pool.number("devices") ?? 0) == 0 ? "—" :
+                    pool.countText("online") + " / " + pool.countText("devices")
+                metric(t("Devices online", "在线设备"), active, t("Current pool", "当前 Runner 池"))
+            }.padding(.vertical, 4)
+            if data.number("net_usd") != nil {
+                Text(t("Estimated at list prices with only route fees deducted. Included minutes and discounts affect your bill.",
+                       "按托管标价估算，仅扣除 route 费用。实际账单还取决于免费额度和折扣。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if paused {
+                Label(t("Repository paused. Showing retained data.", "仓库已暂停，显示已保留的数据。"),
+                      systemImage: "pause.circle").font(.callout).foregroundStyle(.secondary)
+            } else if !summary.hasHistory || data.flag("partial") || data.flag("sync_failed") {
+                Label(summary.hasHistory
+                      ? t("Partial history. Shares and estimates may change.", "记录尚不完整，占比与估算金额可能变化。")
+                      : data.number("local_jobs") == 0
+                          ? t("Complete a local job to start comparing.", "完成首个本地任务后即可开始比较。")
+                          : t("Waiting for GitHub-hosted history.", "正在等待 GitHub 托管记录。"),
+                      systemImage: "info.circle").font(.callout).foregroundStyle(.secondary)
+            }
+            if let change = data.number("weighted_run_change_percent") {
+                LabeledContent(t("Local execution vs. Hosted", "本地执行耗时相对托管"),
+                               value: DashboardSummary.change(change))
+                Text(t("Same job mix. Positive values mean longer local runs. Route time is separate.",
+                       "按相同任务分布比较。正值表示本地耗时较长，route 耗时单列。"))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            ReportButton(model: model)
+        } header: {
+            HStack {
+                Text(t("Dashboard", "仪表盘"))
+                Spacer()
+                Text(t("Last 30 days", "近 30 天")).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        if !paused && !model.disconnected {
+            health
+        }
+    }
+
+    @ViewBuilder private var health: some View {
+        if !issues.isEmpty || (pool.number("devices") ?? 0) > 0 {
+            Section(t("Pool and connection health", "Runner 池与连接状态")) {
+                if issues.isEmpty {
+                    Label(t("No issues reported", "未报告异常"), systemImage: "checkmark.circle")
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(DataRow.make(issues, key: "code")) { item in
+                    let check = DashboardHealth(code: item.id, model: model)
+                    LabeledContent {
+                        Button(check.button) {
+                            if let destination = check.destination { model.navigate(destination) }
+                            else { model.perform("queue") }
+                        }.disabled(check.destination == nil && model.busy)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Label(check.message + " · " + item.record.countText("count"),
+                                  systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                            if item.id == "hosted_after_failure" {
+                                Text(t("Compare both attempts’ logs on GitHub.", "请到 GitHub 对比两次尝试的日志。"))
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+                if let online = pool["online"] as? Int, online > 0 {
+                    DisclosureGroup {
+                        let free = capacityText(pool["free_cpus"] as? Int ?? 0, pool["free_memory_mib"] as? Int ?? 0)
+                        LabeledContent(t("Available for new jobs", "新任务可用"), value: free)
+                        let reporting = pool.countText("reporting")
+                        Text(t("Across this Coordinator’s repositories. \(reporting) of \(online) online devices reported limits. A pool limit needs all reports. Load and sharing rules can reduce availability.",
+                               "统计本管理端所有仓库在该池的分配。在线 \(online) 台中有 \(reporting) 台上报额度，全部上报后才显示上限。负载和共享规则也会降低可用资源。"))
+                            .font(.caption).foregroundStyle(.secondary)
+                    } label: {
+                        LabeledContent(t("Allocated / limit", "已分配 / 上限"),
+                            value: DashboardSummary.shared(pool, memory: false) + " · " + DashboardSummary.shared(pool, memory: true))
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct ReportButton: View {
+    @ObservedObject var model: NativePanelModel
+    @State private var presented = false
+
+    var body: some View {
+        Button { presented = true } label: {
+            Label(model.t("Cost and performance…", "成本与性能…"), systemImage: "chart.bar")
+        }.sheet(isPresented: $presented) { JobInsightsPanel(model: model) }
+    }
+}
+
+private struct TimingComparison: View {
+    @ObservedObject var model: NativePanelModel
+    let data: Record
+    let percentile: String
+    var includeVM = false
+
+    private func sample(_ side: String, _ stage: String) -> String {
+        let bucket = data.section(side).section(stage)
+        guard let samples = bucket["samples"] as? Int, samples > 0 else { return "—" }
+        return "\(bucket.seconds(percentile)) · n=\(samples)"
+    }
+
+    private func row(_ stage: String, _ title: String) -> some View {
+        GridRow {
+            Text(title)
+            Text(sample("local", stage))
+            Text(sample("hosted", stage))
+            Text(DashboardSummary(data: data).delta(stage, percentile: percentile))
+        }
+    }
+
+    var body: some View {
+        Grid(alignment: .trailing, horizontalSpacing: 16, verticalSpacing: 7) {
+            GridRow {
+                Text(model.t("Stage", "阶段")).gridColumnAlignment(.leading)
+                Text(model.t("Local", "本地"))
+                Text("GitHub Hosted")
+                Text(model.t("Local Δ", "本地差异"))
+            }.fontWeight(.medium).foregroundStyle(.secondary)
+            row("queue", model.t("Created to start", "创建至开始"))
+            row("run", model.t("Execution", "执行"))
+            row("total", model.t("Created to finish", "创建至完成")).fontWeight(.semibold)
+            if includeVM {
+                Divider()
+                row("setup", model.t("VM preparation", "虚拟机准备"))
+                row("cleanup", model.t("Finish to deletion", "完成至删除"))
+            }
+        }.font(.callout).monospacedDigit().padding(.vertical, 4)
+    }
+}
+
 private struct JobInsightsPanel: View {
     @ObservedObject var model: NativePanelModel
-    let report: Record
-    private var savings: Record { report["savings"] as? Record ?? [:] }
-    private var insights: Record { report["insights"] as? Record ?? [:] }
-    private var total: String { String(format: "US$%.3f", (savings["estimated_usd"] as? NSNumber)?.doubleValue ?? 0) }
+    @Environment(\.dismiss) private var dismiss
+    @State private var percentile = "p50"
+    @State private var showPerformance = false
+    @State private var routeOnly = false
+    private var report: Record { model.datasets["jobs"] ?? [:] }
+    private var summary: DashboardSummary { DashboardSummary(data: report.section("dashboard")) }
+    private var data: Record { summary.comparisonData(routeOnly: routeOnly) }
+    private var savings: Record { report.section("savings") }
+    private var insights: Record { report.section("insights") }
+    private func t(_ en: String, _ zh: String) -> String { model.t(en, zh) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(t("Cost and performance", "成本与性能")).font(.title2.bold())
+                    Text(model.status.value("repository") + t(" · Last 30 days", " · 近 30 天"))
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                }
+                Spacer()
+                if !data.isEmpty {
+                    Picker(t("Report", "报告"), selection: $showPerformance) {
+                        Text(t("Costs", "成本")).tag(false)
+                        Text(t("Performance", "性能")).tag(true)
+                    }.labelsHidden().pickerStyle(.segmented).fixedSize()
+                }
+                Button(t("Done", "完成")) { dismiss() }.keyboardShortcut(.cancelAction)
+            }.padding([.horizontal, .top], 18)
+            Form {
+                SheetConnection(model: model)
+                if !data.isEmpty {
+                    coverage
+                    if showPerformance { performance } else { costs }
+                }
+                if !savings.isEmpty && !showPerformance { reference }
+            }.formStyle(.grouped).textSelection(.enabled).id(showPerformance)
+        }.frame(width: 640, height: 490)
+    }
+
+    @ViewBuilder private var coverage: some View {
+        Section {
+            if summary.hasRoutedRuns {
+                Picker(t("Compare", "对比范围"), selection: $routeOnly) {
+                    Text(t("Last 30 days", "近 30 天")).tag(false)
+                    Text(t("Only runs with route", "仅含 route 的运行")).tag(true)
+                }.pickerStyle(.segmented)
+            }
+            let local = data.countText("local_jobs")
+            let hosted = DashboardSummary(data: data).hostedCount()
+            LabeledContent(t("Completed jobs", "已完成任务"), value: t("\(local) local · \(hosted) hosted", "本地 \(local) · 托管 \(hosted)"))
+            if let count = data["hosted_after_failure"] as? Int, count > 0 {
+                LabeledContent(t("Local failures later passing on GitHub Hosted", "本地失败后在托管端通过"), value: String(count))
+            }
+            Text(routeOnly && summary.hasRoutedRuns
+                 ? t("Includes reruns of workflows with an identified route job in the last 30 days. Counts include all matching shards and exclude route jobs.",
+                     "统计近 30 天内含已识别 route 任务的运行及其重跑。包含匹配系列的全部分片，route 任务单列。")
+                 : t("Hosted counts include standard GitHub Linux jobs in the same workflow and job series, including all shards. Failures and reruns count. Routing jobs are separate.",
+                     "托管统计含本地同工作流、同任务系列的 GitHub 标准 Linux 任务，覆盖全部分片。含失败与重跑，调度任务单独计算。"))
+                .font(.callout).foregroundStyle(.secondary)
+            if data.flag("sync_failed") {
+                Label(t("Hosted sync failed. Showing retained data.", "托管记录同步失败，显示已保留的数据。"), systemImage: "exclamationmark.triangle")
+            } else if !DashboardSummary(data: data).hasHistory && (data.number("local_jobs") ?? 0) > 0 {
+                Text(t("Waiting for the first hosted sync.", "正在等待首次同步托管记录。"))
+            } else if data.flag("partial") {
+                Text(t("History is partial. Comparisons and estimates may change.", "记录尚不完整，对比结果和估算金额可能变化。"))
+            }
+            if !data.value("hosted_synced_at").isEmpty {
+                LabeledContent(t("Hosted history synced", "托管记录同步时间"), value: localDate(data.value("hosted_synced_at")))
+            }
+            if !report.value("warning").isEmpty { Text(report.value("warning")).foregroundStyle(.orange) }
+        }
+    }
+
+    private var costs: some View {
+        Section(t("Estimated value at GitHub list prices", "按 GitHub 标价估算")) {
+            LabeledContent(t("Estimate after route fees", "仅扣除 route 费用后的预估净额"), value: data.price("net_usd")).fontWeight(.semibold)
+            let matches = data.countText("comparable_local"), minutes = data.countText("matched_minutes")
+            LabeledContent(t("Local replacement · \(matches) jobs · ≈\(minutes) min", "本地替代托管 · \(matches) 个任务 · 约 \(minutes) 分钟"),
+                           value: data.price("estimated_usd"))
+            if DashboardSummary(data: data).hasHistory {
+                let routes = data.countText("route_jobs"), routeMinutes = data.countText("route_minutes")
+                LabeledContent(t("Routing · \(routes) jobs · \(routeMinutes) min", "路由调度 · \(routes) 个任务 · \(routeMinutes) 分钟"),
+                               value: data.price("route_usd"))
+                let hosted = data.countText("hosted_minutes")
+                LabeledContent(t("Hosted jobs · \(hosted) min", "已运行的托管任务 · \(hosted) 分钟"),
+                               value: data.price("hosted_minutes_usd"))
+            }
+            Text(t("Local successes use the median cost of successful hosted jobs with the exact same workflow and job names, including the shard number. Only identified route fees are deducted. Hosted job costs are shown separately. Included minutes, discounts and local costs affect actual savings.",
+                   "按托管成功样本的费用中位数估算本地成功任务的替代价值，名称匹配到工作流、任务和具体分片。仅扣除已识别的 route 费用，已运行的托管费用单列。免费额度、折扣和本地成本影响实际节省金额。"))
+                .font(.callout).foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var performance: some View {
+        Section(t("Time comparison", "耗时对比")) {
+            Picker(t("Percentile", "分位数"), selection: $percentile) {
+                Text(t("P50 · median", "P50 · 中位数")).tag("p50")
+                Text("P95").tag("p95")
+            }.pickerStyle(.segmented)
+            let local = data.countText("comparable_local"), hosted = data.countText("comparable_hosted")
+            Text(t("Pooled successes · \(local) local · \(hosted) hosted", "汇总成功样本 · 本地 \(local) · 托管 \(hosted)"))
+            TimingComparison(model: model, data: data, percentile: percentile, includeVM: true)
+            let route = data.section("route_runtime")
+            if (route.number("samples") ?? 0) > 0 {
+                LabeledContent(t("Route time · separate job", "route 耗时 · 独立任务"),
+                               value: route.seconds(percentile) + " · n=" + route.countText("samples"))
+            }
+            Text(t("Compares successful jobs with the same workflow, job and shard names. A positive change means more time locally. Waits can include dependencies and VM preparation. VM rows use all available local observations. Hardware and revisions can differ.",
+                   "仅对比同工作流、同任务名、同分片的成功记录。正值表示本地用时较长。等待可能包含前置依赖和虚拟机准备。虚拟机两行使用全部可用的本地记录。设备规格与代码版本可能不同。"))
+                .font(.callout).foregroundStyle(.secondary)
+            if data.number("weighted_run_change_percent") != nil || data.number("weighted_total_change_percent") != nil {
+                let run = DashboardSummary.change(data.number("weighted_run_change_percent"))
+                let total = DashboardSummary.change(data.number("weighted_total_change_percent"))
+                LabeledContent(t("Same job mix", "按相同任务分布对比"),
+                               value: t("Execution \(run) · Created to finish \(total)", "执行 \(run) · 创建至完成 \(total)"))
+                    .monospacedDigit()
+                Text(t("The table can skew toward different shards on each side. This comparison uses the hosted median for each successful local job and stays fixed when switching percentiles.",
+                       "上表两端的分片占比可能不同。此处用每个本地成功任务对比同名分片的托管中位耗时，按本地成功次数加权。切换分位数不影响该结果。"))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            if data.rows("comparisons").isEmpty {
+                Text(t("Run the same workflow and job successfully on both platforms to compare times.",
+                       "同一工作流的同名任务在两端都有成功记录后即可对比。")).foregroundStyle(.secondary)
+            } else {
+                DisclosureGroup(t("Compare by job", "按任务对比")) {
+                    ForEach(DataRow.make(data.rows("comparisons"))) { item in
+                        let job = item.record
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(job.value("workflow") + " / " + job.value("name")).fontWeight(.medium)
+                            TimingComparison(model: model, data: job, percentile: percentile)
+                            Text(t("Estimated replacement value", "预计替代价值") + " · " + job.price("estimated_usd"))
+                                .font(.callout).foregroundStyle(.secondary)
+                        }.padding(.vertical, 6)
+                    }
+                }
+            }
+        }
+    }
 
     @ViewBuilder private func timing(_ key: String, _ label: String) -> some View {
         if let item = insights[key] as? Record {
@@ -581,34 +995,28 @@ private struct JobInsightsPanel: View {
         }
     }
 
-    var body: some View {
-        if !savings.isEmpty {
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text(model.t("Estimated GitHub-hosted Linux value at the same runtime. Rounded up per job. Excludes plan allowances, local costs and unmatched jobs.",
-                                 "按相同时长的 GitHub 托管 Linux 标价估算，逐任务向上取整。未扣除免费额度和本机成本，不含未匹配任务。"))
-                        .foregroundStyle(.secondary)
-                    Text("x64 · " + savings.value("x64_minutes") + " min × $0.006    ARM64 · " + savings.value("arm64_minutes") + " min × $0.005")
-                    if savings.flag("history_at_limit") || savings.value("excluded") != "0" {
-                        Text(model.t("History may be incomplete. Unpriced jobs", "历史可能不完整。无法估价的任务数") + " " + savings.value("excluded")).foregroundStyle(.orange)
-                    }
-                    Divider()
-                    Text(model.t("Slowest stages by median time", "各阶段中位耗时最长的任务")).fontWeight(.medium)
-                    timing("longest_wait", model.t("Created to started", "创建至开始"))
-                    timing("longest_setup", model.t("VM preparation", "虚拟机准备"))
-                    timing("longest_run", model.t("Execution", "任务执行"))
-                    Text(model.t("Each row needs three successes for the same workflow, job and architecture. Waiting can include VM preparation and dependencies.",
-                                 "同工作流、任务和架构至少成功三次才会显示。等待时间可能包含虚拟机准备和前置依赖。")).foregroundStyle(.secondary)
-                    Text(model.t("Passed on retry", "重跑后通过") + "  " + insights.value("passed_on_retry"))
-                }.font(.callout).padding(.vertical, 8).textSelection(.enabled)
-            } label: {
-                HStack {
-                    Label(model.t("30 days · Hosted equivalent", "近 30 天 · 托管等值"), systemImage: "chart.bar")
-                    Text(total).fontWeight(.semibold).monospacedDigit()
-                    Spacer()
-                    Text(savings.value("jobs") + model.t(" jobs · ", " 个任务 · ") + savings.value("minutes") + " min").foregroundStyle(.secondary)
+    private var reference: some View {
+        Section(t("All local jobs · Last 30 days", "近 30 天全部本地任务")) {
+            DisclosureGroup(t("Same-runtime estimate", "按本地时长估算")) {
+                LabeledContent(savings.countText("jobs") + t(" jobs · ", " 个任务 · ") + savings.countText("minutes") + " min",
+                               value: savings.price("estimated_usd"))
+                Text(t("Separate reference only. Prices local runtimes as hosted Linux minutes, rounding each job up. Never add this to the net estimate.",
+                       "仅供参考。按本地时长和托管 Linux 标价计算，每个任务向上取整到分钟。请勿将此值与预计节省金额相加。"))
+                    .font(.callout).foregroundStyle(.secondary)
+                Text("x64 · " + savings.value("x64_minutes") + " min × " + savings.price("x64_usd_per_minute"))
+                Text("ARM64 · " + savings.value("arm64_minutes") + " min × " + savings.price("arm64_usd_per_minute"))
+                if savings.flag("history_at_limit") || savings.value("excluded") != "0" {
+                    Text(t("History may be incomplete. Unpriced jobs", "历史可能不完整。无法估价的任务数") + " " + savings.value("excluded")).foregroundStyle(.orange)
                 }
-            }.padding(.horizontal).padding(.bottom, 10)
+            }
+            DisclosureGroup(t("Slowest stages by median time", "各阶段中位耗时最长的任务")) {
+                timing("longest_wait", t("Created to started", "创建至开始"))
+                timing("longest_setup", t("VM preparation", "虚拟机准备"))
+                timing("longest_run", t("Execution", "任务执行"))
+                Text(t("Requires three successes per workflow, job and architecture.", "同工作流、任务和架构至少成功三次才会显示。"))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            LabeledContent(t("Passed on retry", "重跑后通过"), value: insights.countText("passed_on_retry"))
         }
     }
 }
@@ -823,7 +1231,9 @@ private struct CoordinatorJobs: View {
                     Label(model.t("Export all CSV…", "导出全部 CSV…"), systemImage: "square.and.arrow.up")
                 }.disabled(!model.status.flag("configured") || model.busy || entries.isEmpty)
             }.padding()
-            JobInsightsPanel(model: model, report: report)
+            if report["dashboard"] is Record || report["savings"] is Record {
+                ReportButton(model: model).padding(.horizontal).padding(.bottom, 10)
+            }
             if let count = report["unmatched_leases"] as? Int, count > 0 {
                 Label(model.t("Device records without a matching GitHub job · \(count)",
                               "还有 \(count) 条设备记录未匹配到 GitHub 任务"), systemImage: "info.circle")
@@ -873,7 +1283,7 @@ private struct CoordinatorJobs: View {
                         GridRow { Text(model.t("Virtual machine", "虚拟机")); Text(jobArchitecture(job.value("arch"), model)+" · "+guestSize(job)) }
                         GridRow {
                             Text(model.t("Timing", "耗时"))
-                            Text([("created_to_start_seconds", model.t("to start", "等待开始")), ("vm_preparation_seconds", model.t("VM setup", "准备")), ("job_run_seconds", model.t("execution", "执行"))]
+                            Text([("created_to_start_seconds", model.t("to start", "等待开始")), ("vm_preparation_seconds", model.t("VM setup", "准备")), ("job_run_seconds", model.t("execution", "执行")), ("cleanup_seconds", model.t("to deletion", "至删除"))]
                                 .map { key, label in "\(label) \(job.value(key).isEmpty ? "—" : job.value(key) + " s")" }.joined(separator: " · "))
                         }
                         GridRow { Text(model.t("VM deleted", "删除时间")); Text(localDate(job.value("vm_deleted_at"))) }

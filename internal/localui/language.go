@@ -42,6 +42,12 @@ func NewPage(title, body string) *page {
 	}
 	build := func(language, heading, brand, content string) *template.Template {
 		fns := template.FuncMap{"title": func() string { return heading }, "brand": func() string { return brand }, "lang": func() string { return language }, "tr": func(value any) string { return EnglishMessage(fmt.Sprint(value)) }}
+		fns["metric"] = func(value *float64, places int) string {
+			if value == nil {
+				return "—"
+			}
+			return fmt.Sprintf("%.*f", places, *value)
+		}
 		return template.Must(template.New("layout").Funcs(fns).Parse(layout + content))
 	}
 	return &page{build("zh-CN", title, "SpareMill 余力", body), build("en", source.title, "SpareMill", string(en))}

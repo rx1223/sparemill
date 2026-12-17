@@ -58,6 +58,7 @@ func writeCLIError(w http.ResponseWriter, status int, err error) {
 }
 
 type runnerSnapshot struct {
+	Health             runnerHealth           `json:"health"`
 	Sharing            *protocol.Sharing      `json:"sharing,omitempty"`
 	VMCapacity         *worker.VMCapacity     `json:"vm_capacity,omitempty"`
 	LocalActivity      localui.RunnerActivity `json:"local_activity"`
@@ -142,6 +143,7 @@ func (a *runnerApp) snapshot() runnerSnapshot {
 	multipassState := a.multipassState
 	pairResult, pairIssue, connection, connectionAt := a.pairResult, a.pairIssue, a.connection, a.connectionAt
 	connections := a.connectionViews()
+	retryAt, attempts := a.cleanupRetryAt, a.cleanupAttempts
 	var connectionIssue string
 	if len(connections) > 0 {
 		connectionIssue = connections[0].ConnectionIssue
@@ -175,7 +177,7 @@ func (a *runnerApp) snapshot() runnerSnapshot {
 		v := plan.EstimateCapacity(context.Background(), p.Resources, status)
 		capacity = &v
 	}
-	return runnerSnapshot{
+	result := runnerSnapshot{
 		Sharing: plan.Sharing, VMCapacity: capacity, Connections: connections, LocalActivity: p.localActivity(phase, status, time.Now()), MaxRunners: p.Resources.Limit(), WarmPool: p.WarmPool,
 		ResumeAt: p.ResumeAt, ShareAtLogin: p.ShareAtLogin,
 		phase: phase, State: state, Activity: runnerActivity(state, status.State), Message: status.Message, MultipassState: multipassState,
@@ -187,6 +189,8 @@ func (a *runnerApp) snapshot() runnerSnapshot {
 		TotalCPU: cpu, TotalMemoryMiB: total, AvailableMemoryMiB: available,
 		ShareableCPU: shareCPU, ShareableMemoryMiB: shareMemory, CapacityKnown: err == nil,
 	}
+	result.Health = result.health(retryAt, attempts)
+	return result
 }
 
 func (a *runnerApp) cli(w http.ResponseWriter, r *http.Request) {
